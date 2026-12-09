@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(NSE_WERROR     "Treat compiler warnings as errors (on in CI)"     OFF)
 option(NSE_INVARIANTS "Enable expensive book invariant checks"           OFF)
 option(NSE_BUILD_TESTS "Build the test suite"                            ON)
+option(NSE_BUILD_BENCH "Build micro-benchmarks (Google Benchmark)"       OFF)
 
 # Warnings for our own code only. Third-party targets (Catch2) are added as SYSTEM
 # and never link this target, so their headers don't trip -Wconversion etc.
@@ -23,6 +24,11 @@ target_compile_definitions(nse_options INTERFACE
   $<$<BOOL:${NSE_INVARIANTS}>:NSE_INVARIANTS=1>)
 
 add_subdirectory(src)
+add_subdirectory(apps)
+
+if(NSE_BUILD_BENCH)
+  add_subdirectory(bench)
+endif()
 
 if(NSE_BUILD_TESTS)
   enable_testing()

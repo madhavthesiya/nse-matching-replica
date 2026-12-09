@@ -1,7 +1,22 @@
-# Libraries are added here as they are written, one per module (see plan section 6):
-#   core/  matching/  nse/  replay/  compare/  util/
-# Each library links nse_warnings and nse_options, for example:
-#
-#   add_library(nse_core core/book.cpp)
-#   target_include_directories(nse_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-#   target_link_libraries(nse_core PRIVATE nse_warnings PUBLIC nse_options)
+# One library per module (plan section 6). Each links nse_warnings privately (strict
+# warnings for our code only) and nse_options publicly (NSE_INVARIANTS and friends).
+
+# core: value types shared by everything. Header-only for now.
+add_library(nse_core INTERFACE)
+target_include_directories(nse_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_core INTERFACE nse_options)
+
+# matching: the order book, its reference model, and the event recorder.
+add_library(nse_matching
+  matching/event_recorder.cpp
+  matching/order_book.cpp
+  matching/reference_book.cpp)
+target_include_directories(nse_matching PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_matching PUBLIC nse_core PRIVATE nse_warnings)
+
+# testkit: random command generator and differential tester (tests and apps only).
+add_library(nse_testkit
+  testkit/order_generator.cpp
+  testkit/differential.cpp)
+target_include_directories(nse_testkit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_testkit PUBLIC nse_matching PRIVATE nse_warnings)

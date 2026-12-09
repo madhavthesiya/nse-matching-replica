@@ -6,8 +6,8 @@ Given NSE's raw log of every order event at the market open on 10 April 2024, ca
 engine written from scratch produce the same trades NSE actually made, and the same opening
 prices?
 
-> **Status:** setup (Week 0). No results yet. Every number in this README will come from a
-> committed file in `results/`.
+> **Status:** Stage 1 (matching engine core) complete. NSE replication (Stage 2) is next.
+> Every number in this README comes from a committed file in `results/`.
 
 ## What this project does
 
@@ -21,6 +21,37 @@ prices?
    quantity) with NSE's own trade log.
 4. **Speed:** per-event latency on that opening burst, measured with the CPU's cycle counter,
    with zero heap allocations in the hot path.
+
+## Stage 1: the matching engine core
+
+`nse::OrderBook` ([src/matching/order_book.hpp](src/matching/order_book.hpp)) is a single-stock
+order book with price-time priority. It supports:
+- limit, market and IOC orders
+- cancel in O(1)
+- modify that keeps queue priority only when quantity is reduced at the same price
+
+The rules are written out with worked examples in [docs/matching-rules.md](docs/matching-rules.md),
+and the design choices in [docs/decisions/0002-engine-interface.md](docs/decisions/0002-engine-interface.md).
+
+**How it's shown to be correct:**
+
+| Check | What it does |
+| --- | --- |
+| Reference model | `nse::ReferenceBook`: a deliberately naive flat-vector book, simple enough to trust |
+| Unit tests | Every worked example and edge case runs on **both** books |
+| Differential testing | Random command streams (limit, market, IOC, cancel, modify, invalid input) go to both books. Every event, the best prices after every command, and the full book are compared |
+| Invariant checks | After every command in debug builds: FIFO order, level totals, links, index, never crossed |
+| Mutation check | Deliberate bugs planted in the engine one at a time; every one must make the tests fail |
+
+```bash
+./build/release/apps/diff_fuzz --seeds 20 --commands 500000   # 10M commands, two books
+./build/release/bench/bench_order_book                        # Stage 1 baseline timings
+```
+
+**Stage 1 results** ([results/stage1-correctness.txt](results/stage1-correctness.txt)):
+- **10,000,000 random commands over 20 seeds, 3.70 million trades, zero differences** between the two books.
+- All 10 planted bugs were caught by the test suite.
+- Speed numbers are intentionally not published yet. The Stage 1 benchmarks are a baseline, re-run in the same session as the Stage 3 optimisations so that before and after are measured under identical conditions.
 
 ## Data
 
