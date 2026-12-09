@@ -19,6 +19,12 @@ using OrderId = std::uint64_t;
 // Priority stamp: a larger value entered the book later.
 using Seq = std::uint64_t;
 
+// NSE timestamps: 65,536 jiffies per second, counted from 1 Jan 1980 00:00 IST.
+using Jiffies = std::int64_t;
+
+// Dense index of an instrument (symbol + series) within one trading day: 0, 1, 2, ...
+using SymbolId = std::uint32_t;
+
 enum class Side : std::uint8_t { Buy, Sell };
 
 constexpr Side opposite(Side side) noexcept {

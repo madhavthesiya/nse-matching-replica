@@ -10,8 +10,10 @@ add_executable(unit_tests
   unit/test_assumptions.cpp
   unit/test_order_book.cpp
   unit/test_invariants.cpp
-  unit/test_differential.cpp)
-target_link_libraries(unit_tests PRIVATE nse_testkit Catch2::Catch2WithMain nse_warnings)
+  unit/test_differential.cpp
+  unit/test_nse_parse.cpp
+  unit/test_nse_day.cpp)
+target_link_libraries(unit_tests PRIVATE nse_testkit nse_data Catch2::Catch2WithMain nse_warnings)
 
 include(Catch)
 catch_discover_tests(unit_tests)
