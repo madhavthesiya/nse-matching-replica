@@ -1,0 +1,78 @@
+#pragma once
+
+// Loading one trading day: NSE's order and trade files plus the bhavcopy.
+// Every line is validated; the first bad line stops the load with its file name,
+// line number and reason (the inputs are checksummed, so a bad line means a bug
+// or a wrong file, never something to skip silently).
+
+#include "nse/records.hpp"
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace nse::data {
+
+struct Instrument {
+    std::string symbol;
+    std::string series;
+};
+
+// Maps (symbol, series) to a dense SymbolId in order of first appearance.
+class SymbolTable {
+public:
+    SymbolId intern(const std::string& symbol, const std::string& series);
+    std::optional<SymbolId> find(const std::string& symbol, const std::string& series) const;
+    const Instrument& at(SymbolId id) const { return instruments_.at(id); }
+    std::size_t size() const { return instruments_.size(); }
+    std::string name(SymbolId id) const; // "SYMBOL-SERIES"
+
+private:
+    static std::string key(const std::string& symbol, const std::string& series);
+    std::vector<Instrument> instruments_;
+    std::unordered_map<std::string, SymbolId> ids_;
+};
+
+struct LoadCounts {
+    std::size_t order_lines = 0;
+    std::size_t order_lines_test = 0; // skipped: NSE test symbols
+    std::size_t trade_lines = 0;
+    std::size_t trade_lines_test = 0;
+};
+
+struct Day {
+    SymbolTable instruments;
+    std::vector<OrderEvent> orders; // file order, which is time order
+    std::vector<TradeEvent> trades; // file order, which is time order
+    LoadCounts counts;
+};
+
+// Throws std::runtime_error naming the file, line number and reason on the first bad line.
+Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
+
+// --- bhavcopy (end-of-day summary per instrument) ---------------------------
+
+struct BhavRow {
+    std::string symbol;
+    std::string series;
+    Price open = 0;
+    Price high = 0;
+    Price low = 0;
+    Price close = 0;
+    Price last = 0;
+    Price prev_close = 0;
+    Qty volume = 0;
+    std::int64_t trades = 0;
+};
+
+// Reads cmDDMMMYYYYbhav.csv. Throws std::runtime_error on a malformed file.
+std::vector<BhavRow> load_bhavcopy(const std::filesystem::path& file);
+
+// Parses one bhavcopy CSV data line (exposed for tests).
+std::optional<BhavRow> parse_bhav_line(std::string_view line);
+
+} // namespace nse::data

@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches: [main]   # feature branches are checked through their pull request
   pull_request:
 
 jobs:

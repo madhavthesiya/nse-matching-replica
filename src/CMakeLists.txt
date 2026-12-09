@@ -14,6 +14,13 @@ add_library(nse_matching
 target_include_directories(nse_matching PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_matching PUBLIC nse_core PRIVATE nse_warnings)
 
+# nse: NSE layout v1.11 parsers and writers, the day loader, the bhavcopy reader.
+add_library(nse_data
+  nse/parse.cpp
+  nse/day.cpp)
+target_include_directories(nse_data PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_data PUBLIC nse_core PRIVATE nse_warnings)
+
 # testkit: random command generator and differential tester (tests and apps only).
 add_library(nse_testkit
   testkit/order_generator.cpp
