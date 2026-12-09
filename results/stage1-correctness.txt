@@ -1,0 +1,65 @@
+# Stage 1 correctness results
+# Code commit: 41322f6d914a7928834047bc9b1737d284c0be7e (engine unchanged since fde55cc; only machine_info.sh changed)
+# Build: release preset (-O2 -g -DNDEBUG), gcc
+
+## Machine
+{
+  "timestamp_utc": "2026-12-09T13:56:16Z",
+  "git_sha": "41322f6d914a",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835312,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Differential: 20 seeds x 500,000 commands, OrderBook vs ReferenceBook
+$ ./build/release/apps/diff_fuzz --seeds 20 --commands 500000
+seed 1 ok: 500000 commands, 185671 trades, 14907 rejects, 108243 cancels, 99428 modifies, max book 531
+seed 2 ok: 500000 commands, 185861 trades, 15112 rejects, 108090 cancels, 99916 modifies, max book 523
+seed 3 ok: 500000 commands, 186738 trades, 15390 rejects, 107376 cancels, 100049 modifies, max book 514
+seed 4 ok: 500000 commands, 182972 trades, 14881 rejects, 109656 cancels, 99655 modifies, max book 534
+seed 5 ok: 500000 commands, 181713 trades, 14742 rejects, 110493 cancels, 99369 modifies, max book 520
+seed 6 ok: 500000 commands, 187467 trades, 15208 rejects, 107419 cancels, 99359 modifies, max book 563
+seed 7 ok: 500000 commands, 183253 trades, 15043 rejects, 109345 cancels, 99964 modifies, max book 531
+seed 8 ok: 500000 commands, 184318 trades, 14984 rejects, 109251 cancels, 99203 modifies, max book 543
+seed 9 ok: 500000 commands, 185606 trades, 15092 rejects, 108295 cancels, 99336 modifies, max book 506
+seed 10 ok: 500000 commands, 186037 trades, 15264 rejects, 107948 cancels, 99553 modifies, max book 542
+seed 11 ok: 500000 commands, 186170 trades, 15097 rejects, 108139 cancels, 99239 modifies, max book 525
+seed 12 ok: 500000 commands, 183436 trades, 14675 rejects, 109631 cancels, 99463 modifies, max book 532
+seed 13 ok: 500000 commands, 187309 trades, 14993 rejects, 107352 cancels, 99430 modifies, max book 509
+seed 14 ok: 500000 commands, 185713 trades, 14817 rejects, 108545 cancels, 99286 modifies, max book 534
+seed 15 ok: 500000 commands, 186823 trades, 14993 rejects, 107687 cancels, 99806 modifies, max book 499
+seed 16 ok: 500000 commands, 184913 trades, 14818 rejects, 108979 cancels, 99102 modifies, max book 521
+seed 17 ok: 500000 commands, 185402 trades, 15031 rejects, 108363 cancels, 99553 modifies, max book 509
+seed 18 ok: 500000 commands, 186081 trades, 15084 rejects, 107967 cancels, 99557 modifies, max book 535
+seed 19 ok: 500000 commands, 183157 trades, 14995 rejects, 110106 cancels, 98697 modifies, max book 499
+seed 20 ok: 500000 commands, 183407 trades, 14896 rejects, 109744 cancels, 99194 modifies, max book 521
+ALL OK: 20 seeds, 10000000 commands, 3702047 trades, zero differences (39.0 s)
+
+## Differential with invariant checks after every command
+$ ./build/release/apps/diff_fuzz --seeds 3 --first-seed 1000 --commands 200000 --invariants
+seed 1000 ok: 200000 commands, 73936 trades, 5975 rejects, 43386 cancels, 39938 modifies, max book 527
+seed 1001 ok: 200000 commands, 73332 trades, 5897 rejects, 43689 cancels, 39932 modifies, max book 497
+seed 1002 ok: 200000 commands, 74457 trades, 6045 rejects, 43097 cancels, 39675 modifies, max book 516
+ALL OK: 3 seeds, 600000 commands, 221725 trades, zero differences (5.0 s)
+
+## Mutation check: each planted bug must make the test suite fail
+$ ./scripts/mutation_check.sh
+CAUGHT bids sorted lowest-first  (8 failing assertions)
+CAUGHT trade at the aggressor's price  (15 failing assertions)
+CAUGHT equal price doesn't cross  (31 failing assertions)
+CAUGHT increase keeps priority  (14 failing assertions)
+CAUGHT level total not updated on fill  (9 failing assertions)
+CAUGHT modified order never re-matches  (16 failing assertions)
+CAUGHT new orders join the front of queue  (30 failing assertions)
+CAUGHT empty level left after cancel  (11 failing assertions)
+CAUGHT IOC remainder rests  (13 failing assertions)
+CAUGHT duplicate IDs accepted  (11 failing assertions)
+originals restored
