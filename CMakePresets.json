@@ -33,7 +33,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_FLAGS_RELEASE": "-O2 -g -DNDEBUG",
-        "NSE_BUILD_TESTS": "ON"
+        "NSE_BUILD_TESTS": "ON",
+        "NSE_BUILD_BENCH": "ON"
       }
     },
     {
