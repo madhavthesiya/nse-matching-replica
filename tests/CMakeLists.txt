@@ -14,7 +14,8 @@ add_executable(unit_tests
   unit/test_nse_parse.cpp
   unit/test_nse_day.cpp
   unit/test_oracle_ops.cpp
-  unit/test_oracle.cpp)
+  unit/test_oracle.cpp
+  unit/test_auction.cpp)
 target_link_libraries(unit_tests PRIVATE nse_testkit nse_data nse_replay Catch2::Catch2WithMain nse_warnings)
 
 include(Catch)
