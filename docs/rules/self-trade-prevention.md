@@ -45,4 +45,60 @@ client's. It will treat these as known exceptions: take NSE's cancel records as 
 report the count rather than score them as mismatches.
 
 **Confidence:** high that this is what NSE did here (7 of 7, strict check). *Which* side NSE
-cancels may depend on a per-member setting. In this sample it was always the resting side.
+cancels may depend on a per-member setting: see the last section.
+
+## Update (2026-12-10): two more forms, found by Mode M
+
+**1. Skip and continue.** Mode O only sees a self-trade when something is left over that crosses
+the book. Mode M sees more: an incoming order that **skips** one resting order, trades with the
+orders *behind* it, and NSE cancels the skipped order 1–3 jiffies later. Mode M models this as:
+
+> Walking the orders an incoming order would reach, in priority order: one that NSE cancels
+> within 20 jiffies of the arrival, and that NSE did not trade in this event, is removed, and the
+> incoming order carries on past it.
+
+That covers 30 events (41 resting orders) in Mode M. The walk uses each resting order's
+**full** quantity, not an iceberg's shown slice. Using the slice let the walk reach further and
+found 36 more "self-trades". Their cancels came 4–20 jiffies later, not NSE's 1–3, and they
+matched no extra trades, so they were coincidences.
+
+Without this rule (`replicate --mode M --without self-trade`), trades matched before each
+instrument's first difference drop from 98.55% to **78.24%**, and 31 events differ instead of
+1.
+
+**2. IOC orders that NSE stopped early.** Mode O now checks every IOC remainder: was the book
+still crossing the IOC's price when NSE stopped it? This happened **12 times**:
+
+| What happened to the orders the IOC could still have traded with | Count | Explanation |
+| --- | --- | --- |
+| NSE cancelled all of them within the self-trade window | 11 | resting side cancelled, as above |
+| they stayed in the book | **1** | the **incoming** order was cancelled |
+
+The single case is BHARTIARTL:
+
+```
+09:15:04.8491  buy  190404   921 @ 1216.35  (disclosed 93)
+09:15:04.9079  IOC sell 190494  3770 @ 1216.35
+               17 fills, down to 44 @ 1216.35 with 188096 (ahead of 190404 in the queue)
+09:15:04.9082  cancel 190494, with 2410 left
+                 ... although 190404 at 1216.35 was next in line
+09:15:07.4490  cancel 190404    (2.5 s later: not a self-trade cancel)
+```
+
+The IOC stopped exactly at 190404, which then stayed in the book for 2.5 seconds. The
+explanation that fits is NSE's "cancel active" choice: the two orders are the same client's, and
+this member chose to have the **incoming** order cancelled. NSE lets each member choose cancel
+passive or cancel active (NSE FAQ on self-trade prevention). Its default is cancel passive,
+which fits the other 18 cases (7 + 11).
+
+## Decision (updated)
+- **Cancel passive** (18 cases: 7 found by Mode O, 11 IOC cases; 30 events in Mode M, including
+  the skip-and-continue form): Mode M removes the resting order on arrival, as described above.
+- **Cancel active** (1 case): Mode M cannot predict it. The files carry no client IDs, and here
+  no quick cancel record gives the pair away, as it does for cancel passive.
+  Mode M reports it as its own class, "self-trade, incoming cancelled (inferred)", and re-syncs
+  the book. It is not counted as an unexplained difference. The oracle prints it as a note.
+
+**Confidence:** cancel passive: high (18 of 18 fit the strict check). Cancel active: medium. It
+is the only explanation in the documents that fits, but it rests on a single case, and client
+IDs would be needed to prove it.

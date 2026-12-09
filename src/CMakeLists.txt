@@ -37,6 +37,7 @@ target_link_libraries(nse_auction PUBLIC nse_core PRIVATE nse_warnings)
 # replay: drives the order books from the NSE day (Modes O and A; Mode M later).
 add_library(nse_replay
   replay/oracle.cpp
-  replay/auction_replay.cpp)
+  replay/auction_replay.cpp
+  replay/matching_replay.cpp)
 target_include_directories(nse_replay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_replay PUBLIC nse_matching nse_data nse_auction PRIVATE nse_warnings)

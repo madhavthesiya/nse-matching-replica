@@ -1,6 +1,10 @@
 // replicate: replays the NSE sample day.
 //
-//   replicate --mode O|A [--data-dir DIR]     (default: $NSE_DATA_DIR, else ~/data/nse)
+//   replicate --mode O|A|M [--data-dir DIR] [--without RULE]...
+//
+// DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
+// inferred rules, to show what it is worth: self-trade, market-protection or
+// market-protection-min (the minimum absolute band only).
 //
 // Mode O applies NSE's own trades to the order books and checks the result is
 // consistent (src/replay/oracle.hpp). Mode A computes the opening auction ourselves
@@ -10,6 +14,7 @@
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
 #include "replay/auction_replay.hpp"
+#include "replay/matching_replay.hpp"
 #include "replay/oracle.hpp"
 
 #include <chrono>
@@ -25,7 +30,10 @@ using namespace nse::data;
 namespace {
 
 int usage(const char* argv0) {
-    std::fprintf(stderr, "usage: %s --mode O|A [--data-dir DIR]\n", argv0);
+    std::fprintf(stderr,
+                 "usage: %s --mode O|A|M [--data-dir DIR] [--without RULE]...\n"
+                 "  RULE (Mode M): self-trade, market-protection, market-protection-min\n",
+                 argv0);
     return 2;
 }
 
@@ -65,11 +73,19 @@ void print_report(const replay::OracleReport& r, double ms) {
     jiffies("largest delay from event to its last fill", r.max_trade_lag);
     line("IOC remainders", r.ioc_remainders);
     line("  cancelled by a later cancel record", r.ioc_remainders_cancelled);
-    line("market-order remainders", r.market_remainders);
-    line("  referenced again later", r.market_remainders_referenced);
+    line("IOC stopped while the book still crossed its price:", r.ioc_stopped_resting_cancelled + r.ioc_stopped_incoming_cancelled);
+    line("  crossing orders cancelled by NSE at once", r.ioc_stopped_resting_cancelled);
+    line("  crossing orders stay (incoming cancelled)", r.ioc_stopped_incoming_cancelled);
+    line("market-order remainders cancelled (counter orders left)", r.market_remainders);
+    line("  with NSE's cancel record", r.market_remainders_referenced);
+    line("market-order remainders resting in the book", r.market_remainders_rested);
     line("self-trade preventions (resting side cancelled)", r.self_trade_events);
     line("  resting orders cancelled", r.self_trade_cancels);
     jiffies("  largest arrival-to-cancel delay", r.max_self_trade_lag);
+    line("fills of resting icebergs (showing less than all)", r.iceberg_fills);
+    line("  bigger than the slice, others waiting", r.fills_over_visible);
+    line("  bigger than the slice, alone at its price", r.fills_over_visible_alone);
+    line("  shown slice used up, next slice shown", r.iceberg_replenishments);
     line("stop-loss orders parked", r.stop_loss_parked);
     line("  triggered (repeated entry record)", r.stop_loss_trigger_records);
     line("  traded with no trigger record", r.stop_loss_activated);
@@ -150,22 +166,85 @@ void print_auction(const replay::AuctionReport& r, double ms) {
     }
 }
 
+double pct(std::size_t part, std::size_t whole) {
+    return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole);
+}
+
+void print_matching(const replay::MatchingReport& r, const replay::MatchingRules& rules, double ms) {
+    std::printf("Mode M (matching replay): our engine decides every regular-market trade\n");
+    std::printf("replay time: %.0f ms (includes the lockstep oracle)\n", ms);
+    std::printf("rules: self-trade prevention %s; market price protection ", rules.self_trade_prevention ? "on" : "off");
+    if (rules.market_protection_pct > 0) {
+        std::printf("%lld%%, at least %lld paise\n", static_cast<long long>(rules.market_protection_pct),
+                    static_cast<long long>(rules.market_protection_min));
+    } else {
+        std::printf("off\n");
+    }
+
+    std::printf("\n== Trades\n");
+    line("NSE trades in the window", r.nse_trades);
+    std::printf("  %-48s %zu (%.2f%%)\n", "matched before each instrument's first difference",
+                r.trades_matched_before_divergence, pct(r.trades_matched_before_divergence, r.nse_trades));
+    std::printf("  %-48s %zu (%.2f%%)\n", "matched with re-sync", r.trades_matched,
+                pct(r.trades_matched, r.nse_trades));
+    line("instruments with NSE trades", r.instruments_traded);
+    line("  never diverged", r.instruments_never_diverged);
+
+    std::printf("\n== Events\n");
+    line("order events replayed", r.events);
+    line("  with NSE trades", r.events_with_nse_trades);
+    line("  with our trades", r.events_with_our_trades);
+    std::printf("  %-48s %zu (%.3f%%)\n", "identical (fills and book after)", r.events_matched,
+                pct(r.events_matched, r.events));
+    line("different fills", r.events_fill_mismatch);
+    line("same fills, different book after", r.events_book_mismatch);
+    line("self-trade preventions applied (known exception)", r.self_trade_events);
+    line("  resting orders removed", r.self_trade_removed);
+    line("market orders sent with price protection", r.market_orders_protected);
+    line("  remainders left resting (no counter orders)", r.market_remainders_rested);
+    line("re-sync slices the engine refused (should be 0)", r.resync_bad_slices);
+
+    std::printf("\n== Differences by class (events, NSE trades in them)\n");
+    for (std::size_t c = 0; c < r.by_class.size(); ++c) {
+        std::printf("  %-48s %6zu %8zu\n", replay::to_string(static_cast<replay::MismatchClass>(c)),
+                    r.by_class[c], r.trades_by_class[c]);
+    }
+    std::printf("\n== Examples\n");
+    for (const std::string& x : r.examples) {
+        std::printf("  %s\n", x.c_str());
+    }
+    std::printf("\nlockstep oracle S2: %s (%zu failures)\n", r.oracle.s2_failures() == 0 ? "PASS" : "FAIL",
+                r.oracle.s2_failures());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     fs::path data_dir = default_data_dir();
     std::string mode;
+    replay::MatchingRules rules;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
             data_dir = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
             mode = argv[++i];
+        } else if (arg == "--without" && i + 1 < argc) {
+            const std::string rule = argv[++i];
+            if (rule == "self-trade") {
+                rules.self_trade_prevention = false;
+            } else if (rule == "market-protection") {
+                rules.market_protection_pct = 0;
+            } else if (rule == "market-protection-min") {
+                rules.market_protection_min = 0;
+            } else {
+                return usage(argv[0]);
+            }
         } else {
             return usage(argv[0]);
         }
     }
-    if (mode != "O" && mode != "A") {
+    if (mode != "O" && mode != "A" && mode != "M") {
         return usage(argv[0]);
     }
 
@@ -174,6 +253,12 @@ int main(int argc, char** argv) {
         const Day day = load_day(files.orders, files.trades);
         const auto bhav = load_bhavcopy(files.bhavcopy);
         const auto t0 = std::chrono::steady_clock::now();
+        if (mode == "M") {
+            const replay::MatchingReport report = replay::run_matching(day, bhav, rules);
+            const auto t1 = std::chrono::steady_clock::now();
+            print_matching(report, rules, std::chrono::duration<double, std::milli>(t1 - t0).count());
+            return report.oracle.s2_failures() == 0 ? 0 : 1;
+        }
         if (mode == "A") {
             const replay::AuctionReport report = replay::run_auction(day, bhav);
             const auto t1 = std::chrono::steady_clock::now();

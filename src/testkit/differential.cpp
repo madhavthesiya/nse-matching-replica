@@ -93,11 +93,21 @@ DiffResult run_differential(const DiffConfig& cfg) {
                         "order counts differ: " + std::to_string(fast.order_count()) + " vs " +
                             std::to_string(ref.order_count()));
         }
-        if (cfg.full_book_every != 0 && n % cfg.full_book_every == 0 &&
-            fast.snapshot() != ref.snapshot()) {
-            return fail(n, c,
-                        "books differ\n  OrderBook:\n" + list_text(fast.snapshot()) +
-                            "  ReferenceBook:\n" + list_text(ref.snapshot()));
+        if (cfg.full_book_every != 0 && n % cfg.full_book_every == 0) {
+            const std::vector<RestingOrder> book = ref.snapshot();
+            if (fast.snapshot() != book) {
+                return fail(n, c,
+                            "books differ\n  OrderBook:\n" + list_text(fast.snapshot()) +
+                                "  ReferenceBook:\n" + list_text(book));
+            }
+            for (const RestingOrder& o : book) {
+                if (fast.shown(o.id) != ref.shown(o.id)) {
+                    return fail(n, c,
+                                "order " + std::to_string(o.id) + " shows " +
+                                    std::to_string(fast.shown(o.id)) + " in OrderBook, " +
+                                    std::to_string(ref.shown(o.id)) + " in ReferenceBook");
+                }
+            }
         }
         if (cfg.check_invariants) {
             std::string why;

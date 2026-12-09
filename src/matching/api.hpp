@@ -14,6 +14,7 @@ enum class RejectReason : std::uint8_t {
     OffTick,
     DuplicateId, // a new order reuses the ID of an order still resting in the book
     UnknownId,   // cancel or modify of an order that isn't resting
+    NegativeDisclosedQty,
 };
 
 enum class CancelReason : std::uint8_t {
@@ -28,7 +29,27 @@ struct NewOrder {
     OrderType type = OrderType::Limit;
     Price price = 0; // ignored for market orders
     Qty qty = 0;
+    // Iceberg: only this much is shown at a time; 0 (or qty or more) shows everything.
+    // docs/rules/disclosed-quantity.md
+    Qty disclosed = 0;
 };
+
+// Disclosed-quantity rules shared by the engine and the oracle
+// (docs/rules/disclosed-quantity.md).
+namespace iceberg {
+
+// What an order with `remaining` left shows when its slice is `slice` (0 = everything).
+constexpr Qty shown(Qty slice, Qty remaining) noexcept {
+    return slice > 0 && slice < remaining ? slice : remaining;
+}
+
+// The slice after one fill: smaller by the fill, or a full new one if the fill used it
+// up (any extra does not carry over).
+constexpr Qty slice_after_fill(Qty disclosed, Qty slice, Qty fill) noexcept {
+    return fill >= slice ? disclosed : slice - fill;
+}
+
+} // namespace iceberg
 
 struct Trade {
     OrderId aggressor_id = 0; // the incoming order

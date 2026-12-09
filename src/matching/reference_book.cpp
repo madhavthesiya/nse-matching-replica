@@ -53,26 +53,59 @@ std::optional<std::size_t> ReferenceBook::best_match(Side aggressor_side, bool i
     return best;
 }
 
-Qty ReferenceBook::match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty) {
+// Icebergs (docs/rules/disclosed-quantity.md), spelled out here on their own:
+//  - a resting order gives at most what it shows, unless no other order is at its
+//    price and side, when it can give everything;
+//  - when a fill leaves it showing nothing (or less than nothing), it shows a fresh
+//    slice of `disclosed` (or what is left, if less) and goes to the back of the queue;
+//  - the incoming order's own slice shrinks with each fill the same way.
+Qty ReferenceBook::match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty,
+                         Qty disclosed, Qty& slice) {
     while (qty > 0) {
         const auto idx = best_match(side, is_market, limit);
         if (!idx) {
             break;
         }
         Entry& resting = orders_[*idx];
-        const Qty fill = std::min(qty, resting.qty);
+        std::size_t at_price = 0;
+        for (const Entry& e : orders_) {
+            if (e.side == resting.side && e.price == resting.price) {
+                ++at_price;
+            }
+        }
+        const Qty available = at_price == 1 ? resting.qty : resting.shown;
+        const Qty fill = std::min(qty, available);
         listener_.on_trade(Trade{aggressor, resting.id, side, resting.price, fill});
+
         qty -= fill;
+        if (disclosed > 0) {
+            slice = fill >= slice ? disclosed : slice - fill;
+        }
+
         resting.qty -= fill;
         if (resting.qty == 0) {
             orders_.erase(orders_.begin() + static_cast<std::ptrdiff_t>(*idx));
+            continue;
+        }
+        if (fill >= resting.shown) {
+            resting.shown = std::min(resting.disclosed, resting.qty);
+            resting.seq = next_seq_++; // to the back of the queue
+        } else {
+            resting.shown -= fill;
         }
     }
     return qty;
 }
 
-void ReferenceBook::rest(OrderId id, Side side, Price price, Qty qty) {
-    orders_.push_back(Entry{id, side, price, qty, next_seq_++});
+// `slice` is the iceberg slice it would show (0 = everything).
+void ReferenceBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty slice) {
+    const Qty shown = slice > 0 && slice < qty ? slice : qty;
+    orders_.push_back(Entry{id, side, price, qty, next_seq_++, disclosed, shown});
+}
+
+Qty ReferenceBook::shown(OrderId id) const {
+    const auto idx = find(id);
+    return idx ? orders_[*idx].shown : 0;
 }
 
 void ReferenceBook::add(const NewOrder& o) {
@@ -89,19 +122,24 @@ void ReferenceBook::add(const NewOrder& o) {
         listener_.on_rejected(o.id, RejectReason::OffTick);
         return;
     }
+    if (o.disclosed < 0) {
+        listener_.on_rejected(o.id, RejectReason::NegativeDisclosedQty);
+        return;
+    }
     if (contains(o.id)) {
         listener_.on_rejected(o.id, RejectReason::DuplicateId);
         return;
     }
 
     listener_.on_accepted(o.id);
-    const Qty left = match(o.id, o.side, is_market, o.price, o.qty);
+    Qty slice = o.disclosed;
+    const Qty left = match(o.id, o.side, is_market, o.price, o.qty, o.disclosed, slice);
     if (left == 0) {
         return;
     }
     switch (o.type) {
     case OrderType::Limit:
-        rest(o.id, o.side, o.price, left);
+        rest(o.id, o.side, o.price, left, o.disclosed, slice);
         break;
     case OrderType::Ioc:
         listener_.on_cancelled(o.id, left, CancelReason::IocRemainder);
@@ -123,7 +161,7 @@ void ReferenceBook::cancel(OrderId id) {
     listener_.on_cancelled(id, left, CancelReason::User);
 }
 
-void ReferenceBook::modify(OrderId id, Price new_price, Qty new_qty) {
+void ReferenceBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed) {
     const auto idx = find(id);
     if (!idx) {
         listener_.on_rejected(id, RejectReason::UnknownId);
@@ -142,20 +180,34 @@ void ReferenceBook::modify(OrderId id, Price new_price, Qty new_qty) {
         return;
     }
 
+    if (new_disclosed < 0) {
+        listener_.on_rejected(id, RejectReason::NegativeDisclosedQty);
+        return;
+    }
+
     Entry& e = orders_[*idx];
+    const bool new_is_iceberg = new_disclosed > 0 && new_disclosed < new_qty;
     if (new_price == e.price && new_qty <= e.qty) {
-        e.qty = new_qty; // same price, not larger: keeps its sequence number
+        // Same price, not larger: keeps its sequence number. An iceberg keeps its
+        // slice, cut down to the new disclosed size; otherwise it shows everything.
+        e.qty = new_qty;
+        e.disclosed = new_disclosed;
+        e.shown = new_is_iceberg ? std::min(e.shown, new_disclosed) : new_qty;
         listener_.on_modified(id, new_price, new_qty, true);
         return;
     }
 
-    // Loses priority: take it out and enter it again like a new limit order.
+    // Loses priority: take it out and enter it again like a new limit order. An
+    // iceberg that was showing part of itself and keeps the same disclosed size
+    // carries on with what is left of its slice; otherwise it starts a full one.
+    const bool keeps_slice = e.shown < e.qty && new_is_iceberg && new_disclosed == e.disclosed;
+    Qty slice = keeps_slice ? e.shown : new_disclosed;
     const Side side = e.side;
     orders_.erase(orders_.begin() + static_cast<std::ptrdiff_t>(*idx));
     listener_.on_modified(id, new_price, new_qty, false);
-    const Qty left = match(id, side, false, new_price, new_qty);
+    const Qty left = match(id, side, false, new_price, new_qty, new_disclosed, slice);
     if (left > 0) {
-        rest(id, side, new_price, left);
+        rest(id, side, new_price, left, new_disclosed, slice);
     }
 }
 

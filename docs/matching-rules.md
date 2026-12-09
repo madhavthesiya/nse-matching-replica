@@ -45,7 +45,7 @@ level, and in queue order within a level) while it has quantity left and still c
 | Type | Matching | Unfilled remainder |
 |---|---|---|
 | **Limit** | While the price crosses | **Rests** in the book at its limit price, at the back of that price's queue |
-| **Market** | Against any price, best first | **Cancelled** (event reason `MarketRemainder`). This is a Stage 1 choice; NSE's real rule is found in Stage 2 |
+| **Market** | Against any price, best first | **Cancelled** (event reason `MarketRemainder`). The engine keeps this exchange-neutral meaning. NSE's price band and resting remainder are applied by the NSE adapter: [rules/market-price-protection.md](rules/market-price-protection.md) |
 | **IOC** | While the price crosses | **Cancelled** (event reason `IocRemainder`). Never rests |
 
 - A market order into an **empty** opposite side matches nothing, so its whole quantity is cancelled.
@@ -86,6 +86,29 @@ best ask is ₹100.05, so it trades at ₹100.05 straight away.
 
 Events: `modified(id, new_price, new_qty, kept_priority)`, followed by any trades, in matching order.
 
+## 5a. Disclosed quantity (icebergs)
+
+`NewOrder::disclosed` and `modify(id, price, qty, disclosed)`. An order with
+`0 < disclosed < qty` shows only a **slice** at a time; `0` (or `qty` or more) shows everything.
+The rule was found in NSE's data: [rules/disclosed-quantity.md](rules/disclosed-quantity.md).
+
+1. A new order shows a slice of `disclosed` (or what is left, if less).
+2. **Every fill takes from the current slice**, whether the order is incoming or resting. A fill
+   smaller than the slice shrinks it. A fill that uses it up brings a **full** new slice; any
+   extra in that fill does not carry over.
+3. When a resting order's slice is used up, the new slice goes to the **back of the queue** at
+   its price, like a new order (in the code it moves to the tail of its level with a new
+   sequence number).
+4. While other orders wait at its price, a resting iceberg gives at most its slice per fill.
+   **Alone at its price**, it can fill past the slice in one trade.
+5. Modify: in place (same price, not larger), an iceberg keeps its slice, cut to the new
+   disclosed size; a modify that makes it a plain order shows everything. When it loses its
+   place, it keeps what is left of its slice if `disclosed` is unchanged, and otherwise starts a
+   full one.
+
+`shown(id)` reports what a resting order shows now. Example: sells A (100, showing 10) and
+B (50, showing 5) at ₹100.00; a buy of 25 gets A 10, B 5, A 10, and the queue is then B, A.
+
 ## 6. Validation
 
 Checks run in this order; the **first** failure is reported:
@@ -95,12 +118,14 @@ Checks run in this order; the **first** failure is reported:
 | New order | quantity ≤ 0 | `NonPositiveQty` |
 | New limit or IOC | price ≤ 0 | `NonPositivePrice` |
 | New limit or IOC | price not a multiple of the tick size | `OffTick` |
+| New order | disclosed quantity < 0 | `NegativeDisclosedQty` |
 | New order | ID belongs to an order **currently resting** in the book | `DuplicateId` |
 | Cancel | ID not resting | `UnknownId` |
 | Modify | ID not resting | `UnknownId` |
 | Modify | new quantity ≤ 0 | `NonPositiveQty` |
 | Modify | new price ≤ 0 | `NonPositivePrice` |
 | Modify | new price off tick | `OffTick` |
+| Modify | new disclosed quantity < 0 | `NegativeDisclosedQty` |
 
 - Only **live** (resting) IDs collide. An ID whose order has finished may be reused. NSE order numbers are unique anyway, and this keeps the engine from remembering every ID ever seen.
 - A rejected command changes nothing.
@@ -120,10 +145,10 @@ The listener must not call back into the book while handling an event.
 
 | Rule | Stage 1 behaviour | Settled by |
 |---|---|---|
-| Market-order remainder in the normal market | Cancelled | `docs/rules/` note, checked against NSE trades |
+| Market-order remainder in the normal market | Cancelled | **Settled:** a ±3% band around the last price; the rest is cancelled while counter orders remain, else rests ([rules/market-price-protection.md](rules/market-price-protection.md)) |
 | What quantity NSE's modify record carries (total or remaining) | The engine takes remaining; the NSE adapter translates | `docs/rules/` note (44% of events are modifies, so this is critical) |
 | Stop-loss triggering and the priority of a triggered order | Not supported | `docs/rules/` note |
-| Disclosed (iceberg) quantity: matching and priority | Not supported | `docs/rules/` note |
+| Disclosed (iceberg) quantity: matching and priority | **Settled:** section 5a | [rules/disclosed-quantity.md](rules/disclosed-quantity.md) |
 | Tick size per stock on 10 Apr 2024 | A parameter, default 5 paise | Checked against prices in the data |
 
 ## 8. Worked examples

@@ -19,6 +19,9 @@ struct OrderBookTestAccess {
         b.bids_.begin()->second.total_qty += delta;
     }
     static void set_first_bid_qty(OrderBook& b, Qty qty) { b.bids_.begin()->second.head->qty = qty; }
+    static void set_first_bid_shown(OrderBook& b, Qty shown) {
+        b.bids_.begin()->second.head->shown = shown;
+    }
     static void swap_first_two_bids(OrderBook& b) {
         // Break FIFO order by swapping the entry stamps of the first two orders.
         auto* head = b.bids_.begin()->second.head;
@@ -79,6 +82,12 @@ TEST_CASE("the invariant checker catches a non-positive order quantity", "[invar
     Fixture f;
     OrderBookTestAccess::set_first_bid_qty(f.book, 0);
     CHECK_THAT(f.why(), ContainsSubstring("non-positive quantity"));
+}
+
+TEST_CASE("the invariant checker catches a wrong shown slice", "[invariants]") {
+    Fixture f;
+    OrderBookTestAccess::set_first_bid_shown(f.book, 1); // a plain order shows everything
+    CHECK_THAT(f.why(), ContainsSubstring("shown"));
 }
 
 TEST_CASE("the invariant checker catches a queue out of entry order", "[invariants]") {

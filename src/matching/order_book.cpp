@@ -41,23 +41,28 @@ void OrderBook::add(const NewOrder& o) {
         listener_.on_rejected(o.id, RejectReason::OffTick);
         return;
     }
+    if (o.disclosed < 0) {
+        listener_.on_rejected(o.id, RejectReason::NegativeDisclosedQty);
+        return;
+    }
     if (index_.contains(o.id)) {
         listener_.on_rejected(o.id, RejectReason::DuplicateId);
         return;
     }
 
     listener_.on_accepted(o.id);
-    const Qty left = match(o.id, o.side, is_market, o.price, o.qty);
-    if (left > 0) {
+    Incoming in{o.id, o.side, is_market, o.price, o.qty, o.disclosed, o.disclosed};
+    match(in);
+    if (in.qty > 0) {
         switch (o.type) {
         case OrderType::Limit:
-            rest(o.id, o.side, o.price, left);
+            rest(o.id, o.side, o.price, in.qty, o.disclosed, iceberg::shown(in.slice, in.qty));
             break;
         case OrderType::Ioc:
-            listener_.on_cancelled(o.id, left, CancelReason::IocRemainder);
+            listener_.on_cancelled(o.id, in.qty, CancelReason::IocRemainder);
             break;
         case OrderType::Market:
-            listener_.on_cancelled(o.id, left, CancelReason::MarketRemainder);
+            listener_.on_cancelled(o.id, in.qty, CancelReason::MarketRemainder);
             break;
         }
     }
@@ -76,7 +81,7 @@ void OrderBook::cancel(OrderId id) {
     debug_check();
 }
 
-void OrderBook::modify(OrderId id, Price new_price, Qty new_qty) {
+void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed) {
     const auto it = index_.find(id);
     if (it == index_.end()) {
         listener_.on_rejected(id, RejectReason::UnknownId);
@@ -94,12 +99,20 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty) {
         listener_.on_rejected(id, RejectReason::OffTick);
         return;
     }
+    if (new_disclosed < 0) {
+        listener_.on_rejected(id, RejectReason::NegativeDisclosedQty);
+        return;
+    }
 
     Order& o = *it->second;
+    const bool new_is_iceberg = new_disclosed > 0 && new_disclosed < new_qty;
     if (new_price == o.price && new_qty <= o.qty) {
-        // Same price and not larger: update in place, keep the queue position.
+        // Same price and not larger: update in place, keep the queue position. An
+        // iceberg keeps its current slice, cut down to the new disclosed size.
         o.level->second.total_qty -= o.qty - new_qty;
         o.qty = new_qty;
+        o.disclosed = new_disclosed;
+        o.shown = new_is_iceberg ? std::min(o.shown, new_disclosed) : new_qty;
         listener_.on_modified(id, new_price, new_qty, true);
         debug_check();
         return;
@@ -107,14 +120,23 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty) {
 
     // Loses priority: take the order out and enter it again as an incoming limit
     // order. It may cross and trade straight away (docs/matching-rules.md section 5).
-    const Side side = o.side;
+    // An iceberg whose disclosed size is unchanged keeps what is left of its slice
+    // (docs/rules/disclosed-quantity.md); otherwise it starts a full one.
+    const bool keeps_slice = o.shown < o.qty && new_is_iceberg && new_disclosed == o.disclosed;
+    Incoming in{id, o.side, false, new_price, new_qty, new_disclosed,
+                keeps_slice ? o.shown : new_disclosed};
     remove(it);
     listener_.on_modified(id, new_price, new_qty, false);
-    const Qty left = match(id, side, false, new_price, new_qty);
-    if (left > 0) {
-        rest(id, side, new_price, left);
+    match(in);
+    if (in.qty > 0) {
+        rest(id, in.side, new_price, in.qty, new_disclosed, iceberg::shown(in.slice, in.qty));
     }
     debug_check();
+}
+
+Qty OrderBook::shown(OrderId id) const {
+    const auto it = index_.find(id);
+    return it == index_.end() ? 0 : it->second->shown;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,63 +144,81 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty) {
 // ---------------------------------------------------------------------------
 
 // Fills the incoming order against the opposite side, best level first and oldest
-// order first within a level, while it has quantity left and still crosses.
-// Returns the quantity left unfilled.
-Qty OrderBook::match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty) {
-    LevelMap& book = levels(opposite(side));
-    while (qty > 0 && !book.empty()) {
+// order first within a level, while it has quantity left and still crosses. Leaves
+// in.qty at the quantity left unfilled.
+//
+// Icebergs (docs/rules/disclosed-quantity.md): a resting order gives at most its
+// shown slice while other orders wait at its price; alone there, it can give more.
+// A fill that uses up a slice shows a full new one at the back of the queue. The
+// incoming order's own slice is used up by its fills the same way.
+void OrderBook::match(Incoming& in) {
+    LevelMap& book = levels(opposite(in.side));
+    while (in.qty > 0 && !book.empty()) {
         const auto level_it = book.begin(); // best price on either side
         const Price level_price = level_it->first;
-        if (!is_market && !crosses(side, limit, level_price)) {
+        if (!in.is_market && !crosses(in.side, in.limit, level_price)) {
             break;
         }
         Level& level = level_it->second;
-        while (qty > 0 && level.head != nullptr) {
+        while (in.qty > 0 && level.head != nullptr) {
             Order* resting = level.head;
-            const Qty fill = std::min(qty, resting->qty);
+            const Qty available = level.count == 1 ? resting->qty : resting->shown;
+            const Qty fill = std::min(in.qty, available);
             // Report the trade before anything can free the resting order.
-            listener_.on_trade(Trade{aggressor, resting->id, side, level_price, fill});
-            qty -= fill;
+            listener_.on_trade(Trade{in.id, resting->id, in.side, level_price, fill});
+            in.qty -= fill;
+            if (in.disclosed > 0) {
+                in.slice = iceberg::slice_after_fill(in.disclosed, in.slice, fill);
+            }
             resting->qty -= fill;
             level.total_qty -= fill;
             if (resting->qty == 0) {
                 unlink(*resting);
                 const OrderId resting_id = resting->id; // copy: erase frees the order
                 index_.erase(resting_id);
+            } else if (fill >= resting->shown) {
+                // Only an iceberg gets here: a non-iceberg shows all it has.
+                resting->shown = iceberg::shown(resting->disclosed, resting->qty);
+                unlink(*resting);
+                link_back(*resting);
+            } else {
+                resting->shown -= fill;
             }
         }
         if (level.head == nullptr) {
             book.erase(level_it); // only after we are done using `level`
         }
     }
-    return qty;
 }
 
-void OrderBook::rest(OrderId id, Side side, Price price, Qty qty) {
-    LevelMap& book = levels(side);
-    const auto level_it = book.try_emplace(price).first;
-    Level& level = level_it->second;
-
+void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown) {
     auto order = std::make_unique<Order>();
     order->id = id;
     order->side = side;
     order->price = price;
     order->qty = qty;
-    order->seq = next_seq_++;
-    order->level = level_it;
-
-    // Append at the tail: the newest order at this price is served last.
-    order->prev = level.tail;
-    if (level.tail != nullptr) {
-        level.tail->next = order.get();
-    } else {
-        level.head = order.get();
-    }
-    level.tail = order.get();
-    ++level.count;
-    level.total_qty += qty;
-
+    order->disclosed = disclosed;
+    order->shown = shown;
+    order->level = levels(side).try_emplace(price).first;
+    link_back(*order);
     index_.emplace(id, std::move(order));
+}
+
+// Appends an order at the tail of its level's queue: the newest at a price is served
+// last. A new sequence number keeps the queue in increasing order for check_invariants.
+void OrderBook::link_back(Order& o) noexcept {
+    Level& level = o.level->second;
+    o.seq = next_seq_++;
+    o.prev = level.tail;
+    o.next = nullptr;
+    if (level.tail != nullptr) {
+        level.tail->next = &o;
+    } else {
+        level.head = &o;
+    }
+    level.tail = &o;
+    ++level.count;
+    level.total_qty += o.qty;
 }
 
 // Takes an order out of its level's queue in O(1). Leaves the level in the map
@@ -217,7 +257,8 @@ void OrderBook::remove(Index::iterator it) {
 // Oracle operations (no matching, no listener events)
 // ---------------------------------------------------------------------------
 
-OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price price, Qty qty) {
+OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price price, Qty qty,
+                                                  Qty disclosed, Qty shown) {
     if (qty <= 0) {
         return OracleResult::NonPositiveQty;
     }
@@ -234,7 +275,11 @@ OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price p
     if (!opposite_side.empty() && crosses(side, price, opposite_side.begin()->first)) {
         return OracleResult::WouldCross;
     }
-    rest(id, side, price, qty);
+    const Qty full = iceberg::shown(disclosed, qty);
+    if (disclosed < 0 || shown < 0 || shown > full || (disclosed == 0 && shown != 0 && shown != qty)) {
+        return OracleResult::BadSlice;
+    }
+    rest(id, side, price, qty, disclosed, shown == 0 ? full : shown);
     debug_check();
     return OracleResult::Ok;
 }
@@ -256,6 +301,7 @@ OrderBook::OracleResult OrderBook::reduce_resting(OrderId id, Qty qty) {
     } else {
         o.qty -= qty;
         o.level->second.total_qty -= qty;
+        o.shown = o.disclosed == 0 ? o.qty : std::min(o.shown, o.qty);
     }
     debug_check();
     return OracleResult::Ok;
@@ -351,6 +397,15 @@ bool OrderBook::check_invariants(std::string* why) const {
                 }
                 if (o->qty <= 0) {
                     return fail(at() + ": non-positive quantity");
+                }
+                // Shown slice: everything for a plain order; for an iceberg, part of
+                // what is left and no more than its disclosed quantity.
+                if (o->disclosed < 0 || o->shown <= 0 || o->shown > o->qty ||
+                    (o->disclosed == 0 && o->shown != o->qty) ||
+                    (o->disclosed > 0 && o->shown > o->disclosed)) {
+                    return fail(at() + ": shown " + std::to_string(o->shown) + " of " +
+                                std::to_string(o->qty) + " with disclosed " +
+                                std::to_string(o->disclosed));
                 }
                 if (prev != nullptr && prev->seq >= o->seq) {
                     return fail(at() + ": queue not in entry order (FIFO broken)");

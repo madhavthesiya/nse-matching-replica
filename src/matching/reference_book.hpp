@@ -21,12 +21,13 @@ public:
 
     void add(const NewOrder& order);
     void cancel(OrderId id);
-    void modify(OrderId id, Price new_price, Qty new_qty);
+    void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     bool contains(OrderId id) const;
     std::size_t order_count() const { return orders_.size(); }
+    Qty shown(OrderId id) const; // 0 if not resting
 
     // Bids from best to worst, then asks from best to worst; queue order within a price.
     std::vector<RestingOrder> snapshot() const;
@@ -37,13 +38,18 @@ private:
         Side side;
         Price price;
         Qty qty;
-        Seq seq; // priority: smaller entered the book earlier
+        Seq seq;       // priority: smaller is served first
+        Qty disclosed; // iceberg slice size; 0 = not an iceberg
+        Qty shown;     // what it shows now
     };
 
     std::optional<std::size_t> find(OrderId id) const;
     std::optional<std::size_t> best_match(Side aggressor_side, bool is_market, Price limit) const;
-    Qty match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty);
-    void rest(OrderId id, Side side, Price price, Qty qty);
+    // Matches an incoming order; `slice` is the incoming order's own iceberg slice,
+    // which its fills use up. Returns the quantity left.
+    Qty match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty, Qty disclosed,
+              Qty& slice);
+    void rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty slice);
 
     Listener& listener_;
     Price tick_;

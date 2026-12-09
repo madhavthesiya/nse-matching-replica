@@ -71,6 +71,8 @@ struct OrderState {
     Jiffies priority_time = 0; // pre-open priority, for carry-over order
     Jiffies parked_at = 0;
     bool triggered = false; // a stop-loss that has triggered is an ordinary limit order
+    Qty disclosed = 0;      // disclosed quantity from the latest entry/modify (0 = all shown)
+    Qty visible = 0;        // in the book: what is shown now (docs/rules/disclosed-quantity.md)
 };
 
 struct InFlight {
@@ -79,6 +81,7 @@ struct InFlight {
     Side side = Side::Buy;
     Qty qty = 0;
     bool traded = false;
+    Qty slice = 0; // iceberg: the slice it would show if it rested now (0 = not an iceberg)
 };
 
 std::uint64_t mix(std::uint64_t h, std::uint64_t value) {
@@ -91,13 +94,19 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t value) {
 
 class Oracle {
 public:
-    Oracle(const Day& day, const std::vector<BhavRow>& bhav) : day_(day) {
+    // Not copyable or movable: the books hold a reference to listener_.
+    Oracle(const Oracle&) = delete;
+    Oracle& operator=(const Oracle&) = delete;
+
+    Oracle(const Day& day, const std::vector<BhavRow>& bhav, const OracleRules& rules = {})
+        : day_(day), rules_(rules) {
         const auto ticks = infer_tick_sizes(day);
         books_.reserve(day.instruments.size());
         for (std::size_t s = 0; s < day.instruments.size(); ++s) {
             books_.push_back(std::make_unique<OrderBook>(listener_, ticks[s]));
         }
         auction_price_.assign(day.instruments.size(), 0);
+        ltp_.assign(day.instruments.size(), 0);
         prev_close_.assign(day.instruments.size(), 0);
         for (const BhavRow& row : bhav) {
             if (const auto id = day.instruments.find(row.symbol, row.series)) {
@@ -107,7 +116,8 @@ public:
         orders_.reserve(day.orders.size());
     }
 
-    OracleReport run() {
+    // Pre-open, auction, carry-over and trade attribution; ends at 09:15:00.
+    void open() {
         pre_open();
         carry_over();
         group_trades();
@@ -115,10 +125,53 @@ public:
             InFlight none;
             apply_trade(day_.trades[k], none);
         }
-        regular_market();
-        finish();
+        for (std::size_t i = 0; i < day_.orders.size(); ++i) {
+            const OrderEvent& e = day_.orders[i];
+            if (e.session != Session::Regular) {
+                continue;
+            }
+            if (e.time >= r_.window_end) {
+                ++r_.rm_events_final_jiffy;
+                continue;
+            }
+            regular_events_.push_back(i);
+        }
+    }
+
+    // One regular-market order event (an index into day.orders) and the trades it caused.
+    void step(std::size_t index) {
+        ++r_.rm_events;
+        regular_event(index);
+    }
+
+    OracleReport finish() {
+        finish_day();
         return r_;
     }
+
+    OracleReport run() {
+        open();
+        for (const std::size_t i : regular_events_) {
+            step(i);
+        }
+        return finish();
+    }
+
+    const std::vector<std::size_t>& regular_events() const { return regular_events_; }
+    const std::vector<std::size_t>& trades_of(std::size_t index) const {
+        static const std::vector<std::size_t> kEmpty;
+        const auto it = groups_.find(index);
+        return it == groups_.end() ? kEmpty : it->second;
+    }
+    const OrderBook& book(SymbolId s) const { return *books_[s]; }
+    OrderSlice slice(OrderId id) const {
+        const auto it = orders_.find(id);
+        if (it == orders_.end() || it->second.where != Where::Book) {
+            return {};
+        }
+        return {it->second.disclosed, it->second.visible};
+    }
+    const OracleReport& report() const { return r_; }
 
 private:
     // ------------------------------------------------------------------ helpers
@@ -203,20 +256,29 @@ private:
         return true;
     }
 
+    static std::size_t orders_at(const OrderBook& book, Side side, Price price) {
+        std::size_t n = 0;
+        for (const RestingOrder& o : book.snapshot()) {
+            n += o.side == side && o.price == price;
+        }
+        return n;
+    }
+
     // Puts a limit remainder into its book. Refusals are failures, and the order is
     // parked so later events for it are still recognised.
     void insert(OrderId id, OrderState& st, Price price, Qty qty, Jiffies time,
-                bool may_self_trade = true) {
+                Qty slice = 0, bool may_self_trade = true) {
         OrderBook& book = *books_[st.symbol];
         const auto result = book.insert_resting(id, st.side, price, qty);
         if (result == OrderBook::OracleResult::Ok) {
             st.where = Where::Book;
             st.park = Park::None;
+            st.visible = iceberg::shown(slice > 0 ? slice : st.disclosed, qty);
             return;
         }
         if (result == OrderBook::OracleResult::WouldCross && may_self_trade &&
             self_trade_prevented(book, st.side, price, time)) {
-            insert(id, st, price, qty, time, false);
+            insert(id, st, price, qty, time, slice, false);
             return;
         }
         if (result == OrderBook::OracleResult::WouldCross) {
@@ -355,7 +417,7 @@ private:
                 }
                 ++r_.carried_orders;
                 const std::size_t refused_before = r_.crossed + r_.insert_refused;
-                insert(id, st, price, st.qty, time, false);
+                insert(id, st, price, st.qty, time, 0, false);
                 if (r_.crossed + r_.insert_refused != refused_before) {
                     ++r_.carry_refused;
                 }
@@ -454,8 +516,25 @@ private:
         }
     }
 
+    bool counter_orders_left(const OrderState& st) const {
+        const OrderBook& book = *books_[st.symbol];
+        return st.side == Side::Buy ? book.best_ask().has_value() : book.best_bid().has_value();
+    }
+
+    // Where a market remainder rests: the best price on its own side, else the last
+    // traded price.
+    Price passive_price(const OrderState& st) const {
+        const OrderBook& book = *books_[st.symbol];
+        if (const auto best = st.side == Side::Buy ? book.best_bid() : book.best_ask()) {
+            return *best;
+        }
+        const SymbolId s = st.symbol;
+        return ltp_[s] != 0 ? ltp_[s] : auction_price_[s] != 0 ? auction_price_[s] : prev_close_[s];
+    }
+
     void apply_trade(const TradeEvent& t, InFlight& x) {
         ++r_.rm_trades_applied;
+        ltp_[t.symbol] = t.price;
         for (const auto& [party, side] : {std::pair{t.buy_id, Side::Buy}, std::pair{t.sell_id, Side::Sell}}) {
             if (x.active && party == x.id) {
                 if (x.side != side) {
@@ -463,6 +542,9 @@ private:
                 }
                 x.qty -= t.qty;
                 x.traded = true;
+                if (x.slice > 0) {
+                    x.slice = iceberg::slice_after_fill(orders_[x.id].disclosed, x.slice, t.qty);
+                }
                 if (x.qty < 0) {
                     ++r_.overfills;
                     problem(t.time, t.symbol, "incoming order " + std::to_string(party) + " overfilled");
@@ -488,6 +570,7 @@ private:
                             "resting order " + std::to_string(party) + " is at " +
                                 std::to_string(cur.price) + " but traded at " + std::to_string(t.price));
                 }
+                r_.iceberg_fills += st->visible < cur.qty;
                 if (book.reduce_resting(party, t.qty) == OrderBook::OracleResult::ExceedsQty) {
                     ++r_.overfills;
                     problem(t.time, t.symbol, "resting order " + std::to_string(party) + " overfilled");
@@ -495,6 +578,34 @@ private:
                 }
                 if (!book.contains(party)) {
                     st->where = Where::Gone;
+                    continue;
+                }
+                // A fill takes from the shown slice; when the slice is used up the next
+                // one is shown at the back of the price queue (docs/rules/disclosed-quantity.md).
+                // Only an order alone at its price can take a fill bigger than its slice,
+                // and then the next slice is a full one: the extra does not carry over.
+                const Qty after = book.find(party)->qty;
+                bool replenished = false;
+                if (t.qty >= st->visible) {
+                    if (t.qty > st->visible && orders_at(book, st->side, cur.price) == 1) {
+                        ++r_.fills_over_visible_alone;
+                    } else if (t.qty > st->visible) {
+                        ++r_.fills_over_visible;
+                        problem(t.time, t.symbol,
+                                "fill of " + std::to_string(t.qty) + " is bigger than the shown slice (" +
+                                    std::to_string(st->visible) + ") of " + std::to_string(party) +
+                                    " while other orders wait at its price");
+                    }
+                    st->visible = iceberg::shown(
+                        iceberg::slice_after_fill(st->disclosed, st->visible, t.qty), after);
+                    ++r_.iceberg_replenishments;
+                    replenished = true;
+                } else {
+                    st->visible -= t.qty;
+                }
+                if (replenished && rules_.iceberg_requeue) {
+                    book.remove_resting(party);
+                    book.insert_resting(party, st->side, cur.price, after);
                 }
                 continue;
             }
@@ -530,7 +641,7 @@ private:
                 ++r_.stop_loss_trigger_records;
                 st->where = Where::Gone; // in flight until placed below
                 st->triggered = true;
-                x = InFlight{true, e.order_id, e.side, st->qty, false};
+                x = InFlight{true, e.order_id, e.side, st->qty, false, st->disclosed};
                 break;
             }
             if (st != nullptr) {
@@ -541,7 +652,8 @@ private:
             }
             orders_[e.order_id] = OrderState{e.symbol, e.side, Where::Gone, Park::None,
                                              e.price, e.qty, e.market, false, e.time, 0, false};
-            x = InFlight{true, e.order_id, e.side, e.qty, false};
+            orders_[e.order_id].disclosed = e.disclosed;
+            x = InFlight{true, e.order_id, e.side, e.qty, false, e.disclosed};
             break;
         case Activity::Modify: {
             if (st == nullptr || st->where == Where::PreOpen) {
@@ -549,6 +661,14 @@ private:
                 problem(e.time, e.symbol, "modify of an order that isn't live: " + std::to_string(e.order_id));
                 break;
             }
+            // A resting iceberg modified with the same disclosed quantity keeps what is
+            // left of its slice, even if it loses its place; otherwise a full slice.
+            const bool keeps_slice = st->where == Where::Book &&
+                                     st->visible < book.find(e.order_id)->qty &&
+                                     e.disclosed > 0 && e.disclosed < e.qty &&
+                                     e.disclosed == st->disclosed;
+            const Qty slice = keeps_slice ? st->visible : e.disclosed;
+            st->disclosed = e.disclosed;
             const bool in_group = std::any_of(group.begin(), group.end(), [&](std::size_t k) {
                 return day_.trades[k].buy_id == e.order_id || day_.trades[k].sell_id == e.order_id;
             });
@@ -556,6 +676,9 @@ private:
                 const RestingOrder cur = *book.find(e.order_id);
                 if (cur.price == e.price && e.qty <= cur.qty) {
                     book.modify(e.order_id, e.price, e.qty); // keeps priority, can't cross
+                    st->visible = e.disclosed > 0 && e.disclosed < e.qty
+                                      ? std::min(st->visible, e.disclosed)
+                                      : e.qty;
                     break;
                 }
             }
@@ -566,7 +689,7 @@ private:
                 ++r_.market_remainders_referenced;
             }
             st->where = Where::Gone; // in flight until placed below
-            x = InFlight{true, e.order_id, e.side, e.qty, false};
+            x = InFlight{true, e.order_id, e.side, e.qty, false, slice};
             break;
         }
         case Activity::Cancel:
@@ -610,7 +733,32 @@ private:
                 me.qty = x.qty;
                 me.parked_at = e.time;
                 ++r_.ioc_remainders;
+                // NSE stopped the IOC while orders it could still trade with were left.
+                // If NSE cancels all of them within moments, that is self-trade prevention
+                // cancelling the resting side; if not, the incoming order was the one
+                // cancelled (docs/rules/self-trade-prevention.md).
+                if (!e.market && e.price != 0) {
+                    const std::vector<RestingOrder> left = crossing(*books_[me.symbol], me.side, e.price);
+                    const bool all_cancelled_soon = std::all_of(left.begin(), left.end(), [&](const RestingOrder& o) {
+                        const auto c = cancel_time_.find(o.id);
+                        return c != cancel_time_.end() && c->second >= e.time && c->second <= e.time + kMaxTradeLag;
+                    });
+                    if (!left.empty() && all_cancelled_soon) {
+                        ++r_.ioc_stopped_resting_cancelled;
+                    } else if (!left.empty()) {
+                        ++r_.ioc_stopped_incoming_cancelled;
+                        problem(e.time, e.symbol,
+                                "note: IOC " + std::to_string(x.id) + " stopped with " + std::to_string(x.qty) +
+                                    " left; the orders it could still trade with stay in the book");
+                    }
+                }
+            } else if ((e.market || e.price == 0) && !counter_orders_left(me)) {
+                // Rests at the best price on its own side, or the last traded price if
+                // the book is empty, in time priority (docs/rules/market-price-protection.md).
+                ++r_.market_remainders_rested;
+                insert(x.id, me, passive_price(me), x.qty, e.time, x.slice);
             } else if (e.market || e.price == 0) {
+                // Counter orders are left beyond the protection band: NSE cancels the rest.
                 me.where = Where::Parked;
                 me.park = Park::MarketRemainder;
                 me.qty = x.qty;
@@ -618,7 +766,7 @@ private:
                 me.referenced = false;
                 ++r_.market_remainders;
             } else {
-                insert(x.id, me, e.price, x.qty, e.time);
+                insert(x.id, me, e.price, x.qty, e.time, x.slice);
             }
         }
 
@@ -639,22 +787,7 @@ private:
         }
     }
 
-    void regular_market() {
-        for (std::size_t i = 0; i < day_.orders.size(); ++i) {
-            const OrderEvent& e = day_.orders[i];
-            if (e.session != Session::Regular) {
-                continue;
-            }
-            if (e.time >= r_.window_end) {
-                ++r_.rm_events_final_jiffy;
-                continue;
-            }
-            ++r_.rm_events;
-            regular_event(i);
-        }
-    }
-
-    void finish() {
+    void finish_day() {
         for (const auto& [id, st] : orders_) {
             if (st.where != Where::Parked) {
                 continue;
@@ -672,22 +805,47 @@ private:
     }
 
     const Day& day_;
+    OracleRules rules_;
     OracleReport r_;
     NullListener listener_;
     std::vector<std::unique_ptr<OrderBook>> books_;
     std::unordered_map<OrderId, OrderState> orders_;
     std::vector<Price> auction_price_;
+    std::vector<Price> ltp_; // last regular-market trade price
     std::vector<Price> prev_close_;
     std::unordered_map<std::size_t, std::vector<std::size_t>> groups_;
     std::vector<std::size_t> trades_at_open_;
     std::vector<OrderId> touched_;
     std::unordered_map<OrderId, Jiffies> cancel_time_; // regular-market cancel records
+    std::vector<std::size_t> regular_events_;          // replayed, in order (final jiffy excluded)
 };
 
 } // namespace
 
-OracleReport run_oracle(const Day& day, const std::vector<BhavRow>& bhavcopy) {
-    return Oracle(day, bhavcopy).run();
+OracleReport run_oracle(const Day& day, const std::vector<BhavRow>& bhavcopy, const OracleRules& rules) {
+    return Oracle(day, bhavcopy, rules).run();
 }
+
+struct OracleReplay::Impl {
+    Impl(const Day& day, const std::vector<BhavRow>& bhavcopy, const OracleRules& rules)
+        : oracle(day, bhavcopy, rules) {}
+    Oracle oracle; // built in place: it must never move
+};
+
+OracleReplay::OracleReplay(const Day& day, const std::vector<BhavRow>& bhavcopy, const OracleRules& rules)
+    : impl_(std::make_unique<Impl>(day, bhavcopy, rules)) {}
+OracleReplay::~OracleReplay() = default;
+void OracleReplay::open() { impl_->oracle.open(); }
+const std::vector<std::size_t>& OracleReplay::regular_events() const {
+    return impl_->oracle.regular_events();
+}
+void OracleReplay::step(std::size_t event_index) { impl_->oracle.step(event_index); }
+const std::vector<std::size_t>& OracleReplay::trades_of(std::size_t event_index) const {
+    return impl_->oracle.trades_of(event_index);
+}
+const OrderBook& OracleReplay::book(SymbolId symbol) const { return impl_->oracle.book(symbol); }
+OrderSlice OracleReplay::slice(OrderId id) const { return impl_->oracle.slice(id); }
+const OracleReport& OracleReplay::report() const { return impl_->oracle.report(); }
+OracleReport OracleReplay::finish() { return impl_->oracle.finish(); }
 
 } // namespace nse::replay

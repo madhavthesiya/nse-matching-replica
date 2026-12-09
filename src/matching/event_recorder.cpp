@@ -18,6 +18,8 @@ const char* reject_name(std::uint8_t reason) {
         return "DuplicateId";
     case RejectReason::UnknownId:
         return "UnknownId";
+    case RejectReason::NegativeDisclosedQty:
+        return "NegativeDisclosedQty";
     }
     return "?";
 }

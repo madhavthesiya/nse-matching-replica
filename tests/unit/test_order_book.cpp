@@ -39,8 +39,12 @@ struct Harness {
     Events cancel(OrderId id) {
         return run([&] { book.cancel(id); });
     }
-    Events modify(OrderId id, Price price, Qty qty) {
-        return run([&] { book.modify(id, price, qty); });
+    Events iceberg(OrderId id, Side side, Price price, Qty qty, Qty disclosed) {
+        return run(
+            [&] { book.add(NewOrder{id, side, OrderType::Limit, price, qty, disclosed}); });
+    }
+    Events modify(OrderId id, Price price, Qty qty, Qty disclosed = 0) {
+        return run([&] { book.modify(id, price, qty, disclosed); });
     }
 
     template <class Fn>
@@ -457,4 +461,116 @@ TEMPLATE_TEST_CASE("a non-positive tick size is refused at construction", "[book
     EventRecorder rec;
     CHECK_THROWS(TestType(rec, 0));
     CHECK_THROWS(TestType(rec, -5));
+}
+
+// --- Disclosed quantity (icebergs), docs/rules/disclosed-quantity.md -------------
+
+TEMPLATE_TEST_CASE("an iceberg shows one slice at a time; a used-up slice goes to the back",
+                   "[book][iceberg]", BOTH_BOOKS) {
+    Harness<TestType> h;
+    h.iceberg(A, sell, 10000, 100, 10);
+    h.iceberg(B, sell, 10000, 50, 5);
+    CHECK(h.book.shown(A) == 10);
+    CHECK(h.limit(C, buy, 10000, 25) == Events{Event::accepted(C),
+                                              Event::trade(C, A, buy, 10000, 10),
+                                              Event::trade(C, B, buy, 10000, 5),
+                                              Event::trade(C, A, buy, 10000, 10)});
+    CHECK(h.book.snapshot() == Book{ask(B, 45, 10000), ask(A, 80, 10000)});
+    CHECK(h.book.shown(A) == 10);
+    CHECK(h.book.shown(B) == 5);
+}
+
+TEMPLATE_TEST_CASE("a partly used slice keeps the iceberg's place", "[book][iceberg]",
+                   BOTH_BOOKS) {
+    Harness<TestType> h;
+    h.iceberg(A, sell, 10000, 100, 10);
+    h.limit(B, sell, 10000, 50);
+    CHECK(h.limit(C, buy, 10000, 4) ==
+          Events{Event::accepted(C), Event::trade(C, A, buy, 10000, 4)});
+    CHECK(h.book.snapshot() == Book{ask(A, 96, 10000), ask(B, 50, 10000)});
+    CHECK(h.book.shown(A) == 6);
+}
+
+TEMPLATE_TEST_CASE("alone at its price, an iceberg fills past its slice, then shows a full one",
+                   "[book][iceberg]", BOTH_BOOKS) {
+    Harness<TestType> h;
+    h.iceberg(A, sell, 10000, 100, 10);
+    h.limit(B, sell, 10005, 50); // another price: A is still alone at 100.00
+    CHECK(h.limit(C, buy, 10000, 15) ==
+          Events{Event::accepted(C), Event::trade(C, A, buy, 10000, 15)});
+    CHECK(h.book.shown(A) == 10); // not 5: the extra does not carry over
+}
+
+TEMPLATE_TEST_CASE("an iceberg's fills on the way in use up its slice, one fill at a time",
+                   "[book][iceberg]", BOTH_BOOKS) {
+    SECTION("a small fill leaves part of the first slice") {
+        Harness<TestType> h;
+        h.limit(B, sell, 10000, 4);
+        h.iceberg(A, buy, 10000, 100, 10);
+        CHECK(h.book.shown(A) == 6);
+        h.limit(E, buy, 10000, 50);
+        CHECK(h.limit(D, sell, 10000, 7) == Events{Event::accepted(D),
+                                                  Event::trade(D, A, sell, 10000, 6),
+                                                  Event::trade(D, E, sell, 10000, 1)});
+    }
+    SECTION("a fill that uses the slice up starts a full one") {
+        Harness<TestType> h;
+        h.limit(B, sell, 10000, 7);
+        h.limit(F, sell, 10000, 7);
+        h.iceberg(A, buy, 10000, 100, 10); // 7 leaves 3; the next 7 uses that up
+        CHECK(h.book.shown(A) == 10);      // counting the 14 in total would give 6
+    }
+}
+
+TEMPLATE_TEST_CASE("a modify keeps a partly used slice only with the same disclosed size",
+                   "[book][iceberg]", BOTH_BOOKS) {
+    const auto used_3 = [](Harness<TestType>& h) {
+        h.iceberg(A, buy, 10000, 100, 10);
+        h.limit(E, buy, 10000, 5);
+        h.limit(B, sell, 10000, 3);
+        REQUIRE(h.book.shown(A) == 7);
+    };
+    SECTION("new price, same disclosed size: the slice carries over") {
+        Harness<TestType> h;
+        used_3(h);
+        h.modify(A, 10005, 97, 10);
+        CHECK(h.book.shown(A) == 7);
+    }
+    SECTION("new price, new disclosed size: a full slice") {
+        Harness<TestType> h;
+        used_3(h);
+        h.modify(A, 10005, 97, 20);
+        CHECK(h.book.shown(A) == 20);
+    }
+    SECTION("in place: the slice stays, cut down to a smaller disclosed size") {
+        Harness<TestType> h;
+        used_3(h);
+        h.modify(A, 10000, 90, 10);
+        CHECK(h.book.shown(A) == 7);
+        h.modify(A, 10000, 80, 5);
+        CHECK(h.book.shown(A) == 5);
+        h.modify(A, 10000, 70, 0); // no longer an iceberg: shows everything
+        CHECK(h.book.shown(A) == 70);
+    }
+}
+
+TEMPLATE_TEST_CASE("a disclosed quantity of the whole order or more shows everything",
+                   "[book][iceberg]", BOTH_BOOKS) {
+    Harness<TestType> h;
+    h.iceberg(A, sell, 10000, 50, 50);
+    h.limit(B, sell, 10000, 10);
+    CHECK(h.book.shown(A) == 50);
+    CHECK(h.limit(C, buy, 10000, 30) ==
+          Events{Event::accepted(C), Event::trade(C, A, buy, 10000, 30)});
+}
+
+TEMPLATE_TEST_CASE("a negative disclosed quantity is rejected", "[book][iceberg][validation]",
+                   BOTH_BOOKS) {
+    Harness<TestType> h;
+    CHECK(h.iceberg(A, buy, 10000, 10, -1) ==
+          Events{Event::rejected(A, RejectReason::NegativeDisclosedQty)});
+    h.limit(A, buy, 10000, 10);
+    CHECK(h.modify(A, 10000, 5, -1) ==
+          Events{Event::rejected(A, RejectReason::NegativeDisclosedQty)});
+    CHECK(h.book.snapshot() == Book{bid(A, 10, 10000)});
 }

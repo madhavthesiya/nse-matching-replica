@@ -14,10 +14,12 @@
 //
 // The algorithm is described step by step in oracle.cpp.
 
+#include "matching/order_book.hpp"
 #include "nse/day.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,13 +48,23 @@ struct OracleReport {
     Jiffies max_trade_lag = 0;             // event time to its last trade's time (sweeps)
 
     std::size_t ioc_remainders = 0;
+    // An IOC stopped although the book still crossed its price (self-trade prevention):
+    std::size_t ioc_stopped_resting_cancelled = 0;  // ...and NSE cancels those resting orders
+    std::size_t ioc_stopped_incoming_cancelled = 0; // ...and they stay: the incoming was cancelled
     std::size_t ioc_remainders_cancelled = 0; // by their later cancel record (expected: all)
-    std::size_t market_remainders = 0;
-    std::size_t market_remainders_referenced = 0; // later modified, cancelled or traded
+    // A market day order's remainder (docs/rules/market-price-protection.md): cancelled
+    // when counter orders are left beyond the protection band, otherwise it rests.
+    std::size_t market_remainders = 0;            // cancelled (counter orders left)
+    std::size_t market_remainders_referenced = 0; // of those, with a later record (cancel)
+    std::size_t market_remainders_rested = 0;     // no counter orders left: rests in the book
     std::size_t self_trade_events = 0;  // an order met the same client: NSE cancelled the resting side
     std::size_t self_trade_cancels = 0; // resting orders cancelled that way
     Jiffies max_self_trade_lag = 0;     // arrival to the resting order's cancel record
-    std::size_t stop_loss_parked = 0;          // entered with a trigger, waiting
+    std::size_t iceberg_fills = 0;          // fills of a resting order showing less than it has
+    std::size_t fills_over_visible = 0;     // a fill larger than the shown slice, others waiting (should be 0)
+    std::size_t fills_over_visible_alone = 0; // the same while alone at its price: allowed
+    std::size_t iceberg_replenishments = 0; // shown slice used up, next slice shown
+    std::size_t stop_loss_parked = 0;         // entered with a trigger, waiting
     std::size_t stop_loss_trigger_records = 0; // NSE repeats the entry record on trigger
     std::size_t stop_loss_activated = 0;       // traded while waiting, with no trigger record
 
@@ -81,6 +93,52 @@ struct OracleReport {
     }
 };
 
-OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy);
+struct OracleRules {
+    // When a resting iceberg's shown slice is used up, the next slice goes to the back of
+    // its price's queue (docs/rules/disclosed-quantity.md). Off: it keeps its place.
+    bool iceberg_requeue = true;
+};
+
+OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,
+                        const OracleRules& rules = {});
+
+// The same replay, one regular-market event at a time, so another replay (Mode M) can
+// compare against NSE's state after every event:
+//
+//   OracleReplay o(day, bhav);
+//   o.open();                                   // state at 09:15:00
+//   for (auto i : o.regular_events()) { ...; o.step(i); ... o.book(symbol) ... }
+//   OracleReport r = o.finish();
+//
+// `day` and `bhavcopy` must outlive the object.
+// A resting order's iceberg state in the oracle (docs/rules/disclosed-quantity.md).
+struct OrderSlice {
+    Qty disclosed = 0; // as NSE logged it; 0 = not an iceberg
+    Qty shown = 0;     // what it shows now; 0 if the order is not in the book
+};
+
+class OracleReplay {
+public:
+    OracleReplay(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,
+                 const OracleRules& rules = {});
+    ~OracleReplay();
+    OracleReplay(const OracleReplay&) = delete;
+    OracleReplay& operator=(const OracleReplay&) = delete;
+
+    void open();
+    // Indexes into day.orders of the regular-market events to replay (final jiffy excluded).
+    const std::vector<std::size_t>& regular_events() const;
+    void step(std::size_t event_index);
+    // Indexes into day.trades of the NSE trades this event caused, in NSE's order.
+    const std::vector<std::size_t>& trades_of(std::size_t event_index) const;
+    const OrderBook& book(SymbolId symbol) const;
+    OrderSlice slice(OrderId id) const;
+    const OracleReport& report() const;
+    OracleReport finish();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace nse::replay
