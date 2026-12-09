@@ -1,0 +1,26 @@
+# Build output
+/build/
+compile_commands.json
+.cache/
+
+# NSE data must never be committed (plan rule 8). Data lives in ~/data/nse.
+/data/
+*.zip
+*.gz
+*.DAT
+*.dat
+CASH_*.txt
+FAO_*.txt
+*bhav*.csv
+events.bin
+nse_trades.bin
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Python
+__pycache__/
+.venv/
