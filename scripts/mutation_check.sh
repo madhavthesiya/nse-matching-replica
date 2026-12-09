@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Mutation check: plant one deliberate bug at a time in order_book.cpp / .hpp and
-# confirm the test suite fails for each. Restores the originals at the end.
+# Mutation check: plant one deliberate bug at a time in the order book (order_book.cpp
+# / .hpp) or the NSE replay rules (oracle.cpp, matching_replay.cpp), and confirm the
+# test suite fails for each. Restores the originals at the end.
 set -u
 cd "$(dirname "$0")/.."   # repo root; needs a configured release preset
 SRC=src/matching/order_book.cpp
 HDR=src/matching/order_book.hpp
+ORACLE=src/replay/oracle.cpp
+MODE_M=src/replay/matching_replay.cpp
 cp "$SRC" /tmp/ob.cpp.bak
 cp "$HDR" /tmp/ob.hpp.bak
-
-restore() { cp /tmp/ob.cpp.bak "$SRC"; cp /tmp/ob.hpp.bak "$HDR"; }
+cp "$ORACLE" /tmp/oracle.cpp.bak
+cp "$MODE_M" /tmp/mode_m.cpp.bak
+restore() {
+  cp /tmp/ob.cpp.bak "$SRC"; cp /tmp/ob.hpp.bak "$HDR"
+  cp /tmp/oracle.cpp.bak "$ORACLE"; cp /tmp/mode_m.cpp.bak "$MODE_M"
+}
 trap restore EXIT
 
 run_mutant() {
@@ -61,6 +68,16 @@ run_mutant "extra fill carries into next slice"  "$SRC" "resting->shown = iceber
 run_mutant "fills on the way in use no slice"    "$SRC" "in.slice = iceberg::slice_after_fill(in.disclosed, in.slice, fill);" "(void)fill;"
 run_mutant "modify always starts a full slice"   "$SRC" "const bool keeps_slice = o.shown < o.qty && new_is_iceberg && new_disclosed == o.disclosed;" "const bool keeps_slice = false;"
 
+# Market price protection (docs/rules/market-price-protection.md)
+run_mutant "band ignores the minimum value"      "$MODE_M" "std::max(ltp * (100 + pct) / 100, ltp + min)" "ltp * (100 + pct) / 100"
+run_mutant "band is 4%, not 3%"                  "$MODE_M" "std::max(ltp * (100 + pct) / 100, ltp + min)" "ltp * (100 + pct + 1) / 100"
+run_mutant "Mode M: market remainder never rests" "$MODE_M" "if (qty <= 0 || counter_left) {" "if (qty <= 0 || counter_left || qty > 0) {"
+run_mutant "oracle: market remainder never rests" "$ORACLE" "} else if ((e.market || e.price == 0) && !counter_orders_left(me)) {" "} else if (false) {"
+# Stop-loss modify, self-trade prevention (docs/rules/self-trade-prevention.md)
+run_mutant "SL modified to plain stays parked"   "$MODE_M" "if (!e.stop_loss) {" "if (false) {"
+run_mutant "inferred self-trade left unclassified" "$MODE_M" "c = MismatchClass::SelfTradeIncoming;" "c = MismatchClass::Other;"
+run_mutant "every stopped IOC is resting-side"   "$ORACLE" "!left.empty() && all_cancelled_soon" "!left.empty() && (all_cancelled_soon || !left.empty())"
 restore
 cmake --build --preset release --target unit_tests >/dev/null 2>&1
-cmp /tmp/ob.cpp.bak "$SRC" && cmp /tmp/ob.hpp.bak "$HDR" && echo "originals restored"
+cmp /tmp/ob.cpp.bak "$SRC" && cmp /tmp/ob.hpp.bak "$HDR" && cmp /tmp/oracle.cpp.bak "$ORACLE" &&
+  cmp /tmp/mode_m.cpp.bak "$MODE_M" && echo "originals restored"

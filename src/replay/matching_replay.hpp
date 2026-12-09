@@ -23,6 +23,8 @@ namespace nse::replay {
 // Why an event's result differed from NSE's (the first class that applies).
 enum class MismatchClass : std::uint8_t {
     SelfTrade,        // NSE prevented a self-trade (the oracle saw it): known exception
+    SelfTradeIncoming, // NSE stopped an IOC at orders that stay in the book: self-trade
+                       // prevention cancelling the incoming order (inferred, no client IDs)
     StopLoss,         // the event is a stop-loss entry, trigger or modify
     DisclosedQty,     // an order involved shows less than its full quantity (iceberg)
     MarketOrder,      // the event is a market order
@@ -54,6 +56,8 @@ struct MatchingReport {
 
     std::size_t self_trade_events = 0;  // incoming orders that passed a same-client order
     std::size_t self_trade_removed = 0; // resting orders removed that way
+    std::size_t market_orders_protected = 0; // market orders sent with a price-protection limit
+    std::size_t market_remainders_rested = 0; // market day remainders left resting (no counter orders)
     std::size_t resync_bad_slices = 0;  // oracle slices the engine refused on re-sync (should be 0)
 
     OracleReport oracle; // the lockstep oracle's own report (must still pass S2)
@@ -64,6 +68,13 @@ struct MatchingRules {
     // Treat a resting order that NSE cancels within 20 jiffies of an incoming order's
     // arrival, without trading it, as the same client's: remove it and match past it.
     bool self_trade_prevention = true;
+    // Market price protection (docs/rules/market-price-protection.md): a market order
+    // trades only up to this many percent above (buy) or below (sell) the last traded
+    // price, and the rest is cancelled. 0 turns it off.
+    Price market_protection_pct = 3;
+    // ...but never less than this many paise from it (NSE: "subject to a minimum absolute
+    // value"; the sample only bounds it to 35..185 paise).
+    Price market_protection_min = 50;
 };
 
 MatchingReport run_matching(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,

@@ -4,6 +4,7 @@
 #include "matching/order_book.hpp"
 #include "nse/parse.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -15,6 +16,7 @@ using namespace nse::data;
 const char* to_string(MismatchClass c) {
     switch (c) {
     case MismatchClass::SelfTrade: return "self-trade prevention (known exception)";
+    case MismatchClass::SelfTradeIncoming: return "self-trade, incoming cancelled (inferred)";
     case MismatchClass::StopLoss: return "stop-loss order";
     case MismatchClass::DisclosedQty: return "disclosed quantity (iceberg) involved";
     case MismatchClass::MarketOrder: return "market order";
@@ -104,6 +106,22 @@ public:
             }
             if (o.session == Session::Regular && o.activity == Activity::Cancel) {
                 cancel_time_.emplace(o.order_id, o.time);
+            }
+        }
+        // Last traded price lookups: every NSE trade by instrument and time, and the
+        // previous close for an instrument with no trade yet.
+        trade_prices_.resize(day.instruments.size());
+        for (const TradeEvent& t : day.trades) {
+            trade_prices_[t.symbol].emplace_back(t.time, t.price);
+        }
+        for (auto& v : trade_prices_) {
+            std::stable_sort(v.begin(), v.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+        prev_close_.assign(day.instruments.size(), 0);
+        for (const BhavRow& row : bhav) {
+            if (const auto id = day.instruments.find(row.symbol, row.series)) {
+                prev_close_[*id] = row.prev_close;
             }
         }
     }
@@ -216,17 +234,72 @@ private:
         r_.self_trade_events += !removed.empty();
     }
 
+    // NSE's last traded price for an instrument before time t: the auction price at the
+    // open, the previous close if it has not traded at all.
+    Price last_traded_price(SymbolId s, Jiffies t) const {
+        const auto& v = trade_prices_[s];
+        const auto it = std::lower_bound(v.begin(), v.end(), t,
+                                         [](const auto& p, Jiffies time) { return p.first < time; });
+        return it == v.begin() ? prev_close_[s] : std::prev(it)->second;
+    }
+
+    // Market price protection (docs/rules/market-price-protection.md): the worst price a
+    // market order may trade at, on the tick grid.
+    Price protection_limit(SymbolId s, Side side) const {
+        const Price ltp = last_traded_price(s, now_);
+        const Price tick = ticks_[s];
+        const Price pct = rules_.market_protection_pct;
+        const Price min = rules_.market_protection_min;
+        if (side == Side::Buy) {
+            const Price cap = std::max(ltp * (100 + pct) / 100, ltp + min); // rounds down
+            return cap - cap % tick;
+        }
+        const Price floor = std::min((ltp * (100 - pct) + 99) / 100, ltp - min); // rounds up
+        return std::max(tick, (floor + tick - 1) / tick * tick);
+    }
+
+    // A market day order's remainder rests at the best price on its own side (or the last
+    // traded price) when no counter orders are left; otherwise NSE cancels it, as the
+    // engine already has (docs/rules/market-price-protection.md).
+    void rest_market_remainder(OrderBook& book, OrderId id, Side side, Qty qty, Qty disclosed) {
+        for (const Fill& f : recorder_.fills) {
+            if (f.buy == id || f.sell == id) {
+                qty -= f.qty;
+            }
+        }
+        const bool counter_left = side == Side::Buy ? book.best_ask().has_value() : book.best_bid().has_value();
+        if (qty <= 0 || counter_left) {
+            return;
+        }
+        const auto best = side == Side::Buy ? book.best_bid() : book.best_ask();
+        const Price at = best ? *best : last_traded_price(current_symbol_, now_);
+        book.insert_resting(id, side, at, qty, disclosed);
+        ++r_.market_remainders_rested;
+    }
+
     void submit(OrderBook& book, OrderId id, Side side, bool market, bool ioc, Price price, Qty qty,
                 Qty disclosed) {
+        OrderType type = market ? OrderType::Market : ioc ? OrderType::Ioc : OrderType::Limit;
+        const bool market_day = market && !ioc && rules_.market_protection_pct > 0;
+        if (market && rules_.market_protection_pct > 0) {
+            // Trades up to the protection limit; what is left is cancelled, as for an IOC.
+            type = OrderType::Ioc;
+            price = protection_limit(current_symbol_, side);
+            market = false;
+            ++r_.market_orders_protected;
+        }
         prevent_self_trades(book, id, side, market, price, qty, now_, nse_parties_);
         NewOrder o;
         o.id = id;
         o.side = side;
-        o.type = market ? OrderType::Market : ioc ? OrderType::Ioc : OrderType::Limit;
+        o.type = type;
         o.price = price;
         o.qty = qty;
         o.disclosed = disclosed;
         book.add(o);
+        if (market_day) {
+            rest_market_remainder(book, id, side, qty, disclosed);
+        }
     }
 
     void event(std::size_t index) {
@@ -247,6 +320,7 @@ private:
 
         recorder_.fills.clear();
         now_ = e.time;
+        current_symbol_ = s;
         nse_parties_.clear();
         for (const std::size_t k : theirs_idx) {
             nse_parties_.insert(day_.trades[k].buy_id);
@@ -277,11 +351,17 @@ private:
                     book.modify(e.order_id, e.price, e.qty, e.disclosed);
                 }
             } else if (const auto it = parked_.find(e.order_id); it != parked_.end()) {
-                it->second.price = e.price;
-                it->second.qty = e.qty;
-                it->second.market = e.market;
-                it->second.disclosed = e.disclosed;
                 stop_loss = true;
+                if (!e.stop_loss) {
+                    // The modify drops the trigger: from now on an ordinary order.
+                    parked_.erase(it);
+                    submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, e.disclosed);
+                } else {
+                    it->second.price = e.price;
+                    it->second.qty = e.qty;
+                    it->second.market = e.market;
+                    it->second.disclosed = e.disclosed;
+                }
             } else {
                 dropped = true;
             }
@@ -299,6 +379,7 @@ private:
         }
 
         const std::size_t self_trades_before = oracle_.report().self_trade_events;
+        const std::size_t incoming_cancelled_before = oracle_.report().ioc_stopped_incoming_cancelled;
         oracle_.step(index);
 
         std::vector<Fill> theirs;
@@ -347,6 +428,8 @@ private:
         };
         if (oracle_.report().self_trade_events != self_trades_before) {
             c = MismatchClass::SelfTrade;
+        } else if (oracle_.report().ioc_stopped_incoming_cancelled != incoming_cancelled_before) {
+            c = MismatchClass::SelfTradeIncoming;
         } else if (stop_loss) {
             c = MismatchClass::StopLoss;
         } else if (involves_iceberg()) {
@@ -384,6 +467,9 @@ private:
     std::unordered_set<OrderId> self_trade_pending_;   // removed, cancel record not yet seen
     std::unordered_set<OrderId> nse_parties_;          // orders in NSE's trades for this event
     Jiffies now_ = 0;
+    SymbolId current_symbol_ = 0;
+    std::vector<std::vector<std::pair<Jiffies, Price>>> trade_prices_; // per instrument, by time
+    std::vector<Price> prev_close_;
     FillRecorder recorder_;
     std::vector<std::unique_ptr<OrderBook>> books_;
     std::unordered_map<OrderId, ParkedStop> parked_;

@@ -48,9 +48,15 @@ struct OracleReport {
     Jiffies max_trade_lag = 0;             // event time to its last trade's time (sweeps)
 
     std::size_t ioc_remainders = 0;
+    // An IOC stopped although the book still crossed its price (self-trade prevention):
+    std::size_t ioc_stopped_resting_cancelled = 0;  // ...and NSE cancels those resting orders
+    std::size_t ioc_stopped_incoming_cancelled = 0; // ...and they stay: the incoming was cancelled
     std::size_t ioc_remainders_cancelled = 0; // by their later cancel record (expected: all)
-    std::size_t market_remainders = 0;
-    std::size_t market_remainders_referenced = 0; // later modified, cancelled or traded
+    // A market day order's remainder (docs/rules/market-price-protection.md): cancelled
+    // when counter orders are left beyond the protection band, otherwise it rests.
+    std::size_t market_remainders = 0;            // cancelled (counter orders left)
+    std::size_t market_remainders_referenced = 0; // of those, with a later record (cancel)
+    std::size_t market_remainders_rested = 0;     // no counter orders left: rests in the book
     std::size_t self_trade_events = 0;  // an order met the same client: NSE cancelled the resting side
     std::size_t self_trade_cancels = 0; // resting orders cancelled that way
     Jiffies max_self_trade_lag = 0;     // arrival to the resting order's cancel record

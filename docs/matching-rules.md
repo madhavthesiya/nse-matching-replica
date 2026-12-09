@@ -45,7 +45,7 @@ level, and in queue order within a level) while it has quantity left and still c
 | Type | Matching | Unfilled remainder |
 |---|---|---|
 | **Limit** | While the price crosses | **Rests** in the book at its limit price, at the back of that price's queue |
-| **Market** | Against any price, best first | **Cancelled** (event reason `MarketRemainder`). This is a Stage 1 choice; NSE's real rule is found in Stage 2 |
+| **Market** | Against any price, best first | **Cancelled** (event reason `MarketRemainder`). The engine keeps this exchange-neutral meaning. NSE's price band and resting remainder are applied by the NSE adapter: [rules/market-price-protection.md](rules/market-price-protection.md) |
 | **IOC** | While the price crosses | **Cancelled** (event reason `IocRemainder`). Never rests |
 
 - A market order into an **empty** opposite side matches nothing, so its whole quantity is cancelled.
@@ -145,7 +145,7 @@ The listener must not call back into the book while handling an event.
 
 | Rule | Stage 1 behaviour | Settled by |
 |---|---|---|
-| Market-order remainder in the normal market | Cancelled | `docs/rules/` note, checked against NSE trades |
+| Market-order remainder in the normal market | Cancelled | **Settled:** a ±3% band around the last price; the rest is cancelled while counter orders remain, else rests ([rules/market-price-protection.md](rules/market-price-protection.md)) |
 | What quantity NSE's modify record carries (total or remaining) | The engine takes remaining; the NSE adapter translates | `docs/rules/` note (44% of events are modifies, so this is critical) |
 | Stop-loss triggering and the priority of a triggered order | Not supported | `docs/rules/` note |
 | Disclosed (iceberg) quantity: matching and priority | **Settled:** section 5a | [rules/disclosed-quantity.md](rules/disclosed-quantity.md) |

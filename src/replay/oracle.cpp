@@ -106,6 +106,7 @@ public:
             books_.push_back(std::make_unique<OrderBook>(listener_, ticks[s]));
         }
         auction_price_.assign(day.instruments.size(), 0);
+        ltp_.assign(day.instruments.size(), 0);
         prev_close_.assign(day.instruments.size(), 0);
         for (const BhavRow& row : bhav) {
             if (const auto id = day.instruments.find(row.symbol, row.series)) {
@@ -515,8 +516,25 @@ private:
         }
     }
 
+    bool counter_orders_left(const OrderState& st) const {
+        const OrderBook& book = *books_[st.symbol];
+        return st.side == Side::Buy ? book.best_ask().has_value() : book.best_bid().has_value();
+    }
+
+    // Where a market remainder rests: the best price on its own side, else the last
+    // traded price.
+    Price passive_price(const OrderState& st) const {
+        const OrderBook& book = *books_[st.symbol];
+        if (const auto best = st.side == Side::Buy ? book.best_bid() : book.best_ask()) {
+            return *best;
+        }
+        const SymbolId s = st.symbol;
+        return ltp_[s] != 0 ? ltp_[s] : auction_price_[s] != 0 ? auction_price_[s] : prev_close_[s];
+    }
+
     void apply_trade(const TradeEvent& t, InFlight& x) {
         ++r_.rm_trades_applied;
+        ltp_[t.symbol] = t.price;
         for (const auto& [party, side] : {std::pair{t.buy_id, Side::Buy}, std::pair{t.sell_id, Side::Sell}}) {
             if (x.active && party == x.id) {
                 if (x.side != side) {
@@ -715,7 +733,32 @@ private:
                 me.qty = x.qty;
                 me.parked_at = e.time;
                 ++r_.ioc_remainders;
+                // NSE stopped the IOC while orders it could still trade with were left.
+                // If NSE cancels all of them within moments, that is self-trade prevention
+                // cancelling the resting side; if not, the incoming order was the one
+                // cancelled (docs/rules/self-trade-prevention.md).
+                if (!e.market && e.price != 0) {
+                    const std::vector<RestingOrder> left = crossing(*books_[me.symbol], me.side, e.price);
+                    const bool all_cancelled_soon = std::all_of(left.begin(), left.end(), [&](const RestingOrder& o) {
+                        const auto c = cancel_time_.find(o.id);
+                        return c != cancel_time_.end() && c->second >= e.time && c->second <= e.time + kMaxTradeLag;
+                    });
+                    if (!left.empty() && all_cancelled_soon) {
+                        ++r_.ioc_stopped_resting_cancelled;
+                    } else if (!left.empty()) {
+                        ++r_.ioc_stopped_incoming_cancelled;
+                        problem(e.time, e.symbol,
+                                "note: IOC " + std::to_string(x.id) + " stopped with " + std::to_string(x.qty) +
+                                    " left; the orders it could still trade with stay in the book");
+                    }
+                }
+            } else if ((e.market || e.price == 0) && !counter_orders_left(me)) {
+                // Rests at the best price on its own side, or the last traded price if
+                // the book is empty, in time priority (docs/rules/market-price-protection.md).
+                ++r_.market_remainders_rested;
+                insert(x.id, me, passive_price(me), x.qty, e.time, x.slice);
             } else if (e.market || e.price == 0) {
+                // Counter orders are left beyond the protection band: NSE cancels the rest.
                 me.where = Where::Parked;
                 me.park = Park::MarketRemainder;
                 me.qty = x.qty;
@@ -768,6 +811,7 @@ private:
     std::vector<std::unique_ptr<OrderBook>> books_;
     std::unordered_map<OrderId, OrderState> orders_;
     std::vector<Price> auction_price_;
+    std::vector<Price> ltp_; // last regular-market trade price
     std::vector<Price> prev_close_;
     std::unordered_map<std::size_t, std::vector<std::size_t>> groups_;
     std::vector<std::size_t> trades_at_open_;

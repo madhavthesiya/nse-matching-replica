@@ -1,6 +1,7 @@
 // Mode O (oracle replay) on small hand-built days. Each test builds the events NSE
 // would log, runs the oracle, and checks both the counters and the final book.
 
+#include "day_builder.hpp"
 #include "matching/order_book.hpp"
 #include "replay/auction_replay.hpp"
 #include "replay/oracle.hpp"
@@ -15,69 +16,7 @@ using namespace nse::data;
 using nse::replay::OracleReport;
 using nse::replay::run_oracle;
 
-namespace {
-
-constexpr Jiffies kSecond = 65'536;
-constexpr Jiffies kMidnight = 16'171LL * 86'400 * kSecond; // 10 Apr 2024, 00:00 IST
-constexpr Jiffies kPreOpen = kMidnight + (9 * 3600) * kSecond;
-constexpr Jiffies kAuction = kMidnight + (9 * 3600 + 7 * 60 + 30) * kSecond;
-constexpr Jiffies kConvert = kMidnight + (9 * 3600 + 7 * 60 + 43) * kSecond;
-constexpr Jiffies kOpen = kMidnight + (9 * 3600 + 15 * 60) * kSecond;
-
-struct DayBuilder {
-    Day day;
-    SymbolId sym;
-    std::vector<BhavRow> bhav;
-
-    DayBuilder() : sym(day.instruments.intern("AAA", "EQ")) {
-        BhavRow row;
-        row.symbol = "AAA";
-        row.series = "EQ";
-        row.prev_close = 10'000;
-        bhav.push_back(row);
-    }
-
-    OrderEvent& add(Jiffies time, OrderId id, Session session, Activity activity, Side side, Qty qty,
-                    Price price) {
-        OrderEvent e;
-        e.time = time;
-        e.order_id = id;
-        e.symbol = sym;
-        e.session = session;
-        e.activity = activity;
-        e.side = side;
-        e.qty = qty;
-        e.price = price;
-        e.market = price == 0;
-        day.orders.push_back(e);
-        return day.orders.back();
-    }
-    OrderEvent& rm(Jiffies t, OrderId id, Activity a, Side s, Qty q, Price p) {
-        return add(kOpen + t, id, Session::Regular, a, s, q, p);
-    }
-    void trade(Jiffies time, Session session, OrderId buy, OrderId sell, Qty qty, Price price) {
-        TradeEvent t;
-        t.time = time;
-        t.trade_id = day.trades.size() + 1;
-        t.symbol = sym;
-        t.session = session;
-        t.price = price;
-        t.qty = qty;
-        t.buy_id = buy;
-        t.sell_id = sell;
-        day.trades.push_back(t);
-    }
-    void rm_trade(Jiffies t, OrderId buy, OrderId sell, Qty qty, Price price) {
-        trade(kOpen + t, Session::Regular, buy, sell, qty, price);
-    }
-    // The oracle drops the file's final jiffy, so every test ends with a throwaway event.
-    OracleReport run(Jiffies end = 1'000) {
-        rm(end, 999'999, Activity::Entry, Side::Buy, 1, 5'000);
-        return run_oracle(day, bhav);
-    }
-};
-
-} // namespace
+using namespace nse::testing;
 
 TEST_CASE("oracle: pre-open, auction, conversion, carry-over and a regular-market session") {
     DayBuilder d;
@@ -290,6 +229,78 @@ TEST_CASE("oracle: a cross is not excused unless every crossed order is cancelle
     const OracleReport r = d.run();
     CHECK(r.self_trade_events == 0);
     CHECK(r.crossed == 1);
+}
+
+TEST_CASE("oracle: a market remainder with no counter orders left rests at the best bid") {
+    // docs/rules/market-price-protection.md: NSE keeps the rest of a market day order as
+    // a limit order at the best price on its own side, behind the orders already there.
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Buy, 10, 9'990);
+    d.rm(1, 2, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 3, Activity::Entry, Side::Buy, 30, 0); // market
+    d.rm_trade(11, 3, 2, 10, 10'000);
+    d.rm(20, 4, Activity::Entry, Side::Sell, 25, 9'990);
+    d.rm_trade(21, 1, 4, 10, 9'990);
+    d.rm_trade(22, 3, 4, 15, 9'990); // the remainder trades as a resting bid
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.market_remainders_rested == 1);
+    CHECK(r.market_remainders == 0);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1); // order 3, 5 left
+    CHECK(r.parked_at_end == 0);
+}
+
+TEST_CASE("oracle: a market remainder is cancelled while counter orders are left") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(1, 2, Activity::Entry, Side::Sell, 10, 10'500); // beyond the band
+    d.rm(10, 3, Activity::Entry, Side::Buy, 30, 0);       // market
+    d.rm_trade(11, 3, 1, 10, 10'000);
+    d.rm(12, 3, Activity::Cancel, Side::Buy, 20, 0);
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.market_remainders == 1);
+    CHECK(r.market_remainders_referenced == 1);
+    CHECK(r.market_remainders_rested == 0);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1); // order 2
+}
+
+namespace {
+
+// An IOC buy for 20 that NSE stops after 10, although order 2 at its price is left.
+DayBuilder ioc_stopped_early() {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(1, 2, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 3, Activity::Entry, Side::Buy, 20, 10'000).ioc = true;
+    d.rm_trade(11, 3, 1, 10, 10'000);
+    d.rm(12, 3, Activity::Cancel, Side::Buy, 10, 10'000);
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("oracle: an IOC stopped at an order NSE cancels at once is the resting side's self-trade") {
+    DayBuilder d = ioc_stopped_early();
+    d.rm(13, 2, Activity::Cancel, Side::Sell, 10, 10'000);
+    const OracleReport r = d.run();
+    CHECK(r.ioc_stopped_resting_cancelled == 1);
+    CHECK(r.ioc_stopped_incoming_cancelled == 0);
+    CHECK(r.s2_failures() == 0);
+}
+
+TEST_CASE("oracle: an IOC stopped at an order that stays is the incoming side's self-trade") {
+    // docs/rules/self-trade-prevention.md, "cancel active": the BHARTIARTL case.
+    DayBuilder d = ioc_stopped_early();
+    d.rm(500, 2, Activity::Cancel, Side::Sell, 10, 10'000); // far outside the window
+    const OracleReport r = d.run();
+    CHECK(r.ioc_stopped_resting_cancelled == 0);
+    CHECK(r.ioc_stopped_incoming_cancelled == 1);
+    CHECK(r.s2_failures() == 0);
+    REQUIRE_FALSE(r.problems.empty());
+    CHECK(r.problems.front().find("IOC 3 stopped with 10 left") != std::string::npos);
 }
 
 TEST_CASE("oracle: the tail of a sweep past the trade horizon is still applied") {
