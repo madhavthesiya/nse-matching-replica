@@ -71,6 +71,10 @@ void print_report(const replay::OracleReport& r, double ms) {
     line("self-trade preventions (resting side cancelled)", r.self_trade_events);
     line("  resting orders cancelled", r.self_trade_cancels);
     jiffies("  largest arrival-to-cancel delay", r.max_self_trade_lag);
+    line("fills of resting icebergs (showing less than all)", r.iceberg_fills);
+    line("  bigger than the slice, others waiting", r.fills_over_visible);
+    line("  bigger than the slice, alone at its price", r.fills_over_visible_alone);
+    line("  shown slice used up, next slice shown", r.iceberg_replenishments);
     line("stop-loss orders parked", r.stop_loss_parked);
     line("  triggered (repeated entry record)", r.stop_loss_trigger_records);
     line("  traded with no trigger record", r.stop_loss_activated);

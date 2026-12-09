@@ -1,6 +1,7 @@
 // Mode O (oracle replay) on small hand-built days. Each test builds the events NSE
 // would log, runs the oracle, and checks both the counters and the final book.
 
+#include "matching/order_book.hpp"
 #include "replay/auction_replay.hpp"
 #include "replay/oracle.hpp"
 
@@ -310,6 +311,131 @@ TEST_CASE("oracle: the tail of a sweep past the trade horizon is still applied")
     CHECK(r.max_trade_lag == 31);
     CHECK(r.s2_failures() == 0);
     CHECK(r.resting_orders_at_end == 0);
+}
+
+// --- Disclosed quantity (icebergs), docs/rules/disclosed-quantity.md ------------
+
+namespace {
+
+// Runs the oracle event by event and returns the book at the end.
+std::vector<RestingOrder> end_book(DayBuilder& d, const nse::replay::OracleRules& rules = {}) {
+    d.rm(1'000, 999'999, Activity::Entry, Side::Buy, 1, 5'000); // dropped: final jiffy
+    nse::replay::OracleReplay replay(d.day, d.bhav, rules);
+    replay.open();
+    for (const std::size_t i : replay.regular_events()) {
+        replay.step(i);
+    }
+    return replay.book(d.sym).snapshot();
+}
+
+} // namespace
+
+TEST_CASE("iceberg: a fill bigger than the shown slice while others wait is reported") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 100, 10'000).disclosed = 10;
+    d.rm(1, 2, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 3, Activity::Entry, Side::Buy, 15, 10'000);
+    d.rm_trade(11, 3, 1, 15, 10'000); // only 10 were shown and order 2 waits
+    const OracleReport r = d.run();
+    CHECK(r.fills_over_visible == 1);
+}
+
+TEST_CASE("iceberg: a used-up slice goes to the back, so two icebergs take turns") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 100, 10'000).disclosed = 10;
+    d.rm(1, 2, Activity::Entry, Side::Sell, 50, 10'000).disclosed = 5;
+    d.rm(10, 3, Activity::Entry, Side::Buy, 25, 10'000);
+    d.rm_trade(11, 3, 1, 10, 10'000);
+    d.rm_trade(12, 3, 2, 5, 10'000);
+    d.rm_trade(13, 3, 1, 10, 10'000);
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.fills_over_visible == 0);
+    CHECK(r.iceberg_replenishments == 3);
+    CHECK(r.iceberg_fills == 3);
+}
+
+TEST_CASE("iceberg: the queue after the slices are used up") {
+    auto build = [] {
+        DayBuilder d;
+        d.rm(0, 1, Activity::Entry, Side::Sell, 100, 10'000).disclosed = 10;
+        d.rm(1, 2, Activity::Entry, Side::Sell, 50, 10'000).disclosed = 5;
+        d.rm(10, 3, Activity::Entry, Side::Buy, 25, 10'000);
+        d.rm_trade(11, 3, 1, 10, 10'000);
+        d.rm_trade(12, 3, 2, 5, 10'000);
+        d.rm_trade(13, 3, 1, 10, 10'000);
+        return d;
+    };
+    DayBuilder requeue = build();
+    CHECK(end_book(requeue) == std::vector<RestingOrder>{{Side::Sell, 10'000, 2, 45},
+                                                         {Side::Sell, 10'000, 1, 80}});
+    DayBuilder keep = build();
+    CHECK(end_book(keep, {.iceberg_requeue = false}) ==
+          std::vector<RestingOrder>{{Side::Sell, 10'000, 1, 80}, {Side::Sell, 10'000, 2, 45}});
+}
+
+TEST_CASE("iceberg: fills on the way in use up the first slice") {
+    // Order 2 (100, showing 10) takes 4 as the aggressor, so it rests showing 6:
+    // the next seller gets 6 from it and the rest from order 5 behind it.
+    auto build = [](Qty fill_from_2) {
+        DayBuilder d;
+        d.rm(0, 1, Activity::Entry, Side::Sell, 4, 10'000);
+        d.rm(10, 2, Activity::Entry, Side::Buy, 100, 10'000).disclosed = 10;
+        d.rm_trade(11, 2, 1, 4, 10'000);
+        d.rm(20, 5, Activity::Entry, Side::Buy, 50, 10'000);
+        d.rm(30, 6, Activity::Entry, Side::Sell, 7, 10'000);
+        d.rm_trade(31, 2, 6, fill_from_2, 10'000);
+        if (fill_from_2 < 7) {
+            d.rm_trade(32, 5, 6, 7 - fill_from_2, 10'000);
+        }
+        return d.run();
+    };
+    const OracleReport right = build(6);
+    INFO((right.problems.empty() ? std::string("no problems") : right.problems.front()));
+    CHECK(right.s2_failures() == 0);
+    CHECK(right.fills_over_visible == 0);
+    CHECK(build(7).fills_over_visible == 1); // 10 would have been shown without the rule
+}
+
+TEST_CASE("iceberg: a fill that uses up a slice brings a full one; the extra does not carry") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Buy, 100, 10'000).disclosed = 10;
+    d.rm(10, 2, Activity::Entry, Side::Sell, 15, 10'000);
+    d.rm_trade(11, 1, 2, 15, 10'000); // alone at its price: allowed past the slice
+    d.rm(20, 3, Activity::Entry, Side::Buy, 50, 10'000);
+    d.rm(30, 4, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm_trade(31, 1, 4, 10, 10'000); // a full 10, not 5
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.fills_over_visible_alone == 1);
+    CHECK(r.fills_over_visible == 0);
+}
+
+TEST_CASE("iceberg: a modify keeps a partly used slice only if the disclosed size is unchanged") {
+    // Order 1 (100, showing 10) loses 3, then moves price. Order 5 rests behind it.
+    // A seller of 10 then takes 7 from order 1 if the slice carried, 10 if it is new.
+    auto build = [](Qty new_disclosed, Qty fill_from_1) {
+        DayBuilder d;
+        d.rm(0, 1, Activity::Entry, Side::Buy, 100, 10'000).disclosed = 10;
+        d.rm(10, 2, Activity::Entry, Side::Sell, 3, 10'000);
+        d.rm_trade(11, 1, 2, 3, 10'000);
+        d.rm(20, 1, Activity::Modify, Side::Buy, 97, 10'005).disclosed = new_disclosed;
+        d.rm(30, 5, Activity::Entry, Side::Buy, 50, 10'005);
+        d.rm(40, 6, Activity::Entry, Side::Sell, 10, 10'005);
+        d.rm_trade(41, 1, 6, fill_from_1, 10'005);
+        if (fill_from_1 < 10) {
+            d.rm_trade(42, 5, 6, 10 - fill_from_1, 10'005);
+        }
+        return d.run();
+    };
+    const OracleReport same = build(10, 7);
+    INFO((same.problems.empty() ? std::string("no problems") : same.problems.front()));
+    CHECK(same.s2_failures() == 0);
+    CHECK(same.fills_over_visible == 0);
+    CHECK(build(10, 10).fills_over_visible == 1);
+    CHECK(build(20, 10).fills_over_visible == 0); // a new size: a fresh slice of 20
 }
 
 namespace {
