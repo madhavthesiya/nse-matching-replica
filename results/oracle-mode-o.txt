@@ -1,12 +1,12 @@
 # replicate --mode O output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
-# Engine commit: 7d9d6add6c27
+# Engine commit: da720140b867
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-09T18:15:57Z",
-  "git_sha": "7d9d6add6c27",
+  "timestamp_utc": "2026-12-09T20:33:20Z",
+  "git_sha": "da720140b867",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
@@ -21,7 +21,7 @@
 }
 
 Mode O (oracle replay): NSE's own trades applied to our books
-replay time: 793 ms
+replay time: 670 ms
 window end (last regular-market jiffy, dropped): 09:15:12.026
 
 == Pre-open and auction
@@ -46,8 +46,12 @@ window end (last regular-market jiffy, dropped): 09:15:12.026
   largest delay from event to its last fill        215 jiffies (3.28 ms)
   IOC remainders                                   602
     cancelled by a later cancel record             602
-  market-order remainders                          24
-    referenced again later                         7
+  IOC stopped while the book still crossed its price: 12
+    crossing orders cancelled by NSE at once       11
+    crossing orders stay (incoming cancelled)      1
+  market-order remainders cancelled (counter orders left) 3
+    with NSE's cancel record                       3
+  market-order remainders resting in the book      21
   self-trade preventions (resting side cancelled)  7
     resting orders cancelled                       11
     largest arrival-to-cancel delay                3 jiffies (0.05 ms)
@@ -58,9 +62,9 @@ window end (last regular-market jiffy, dropped): 09:15:12.026
   stop-loss orders parked                          1806
     triggered (repeated entry record)              180
     traded with no trigger record                  0
-  orders parked at the end                         1639
-  resting orders at the end                        161460
-  book hash at the end                             19c75bc56274de0a
+  orders parked at the end                         1622
+  resting orders at the end                        161477
+  book hash at the end                             4ba1406114c47239
 
 == S2 checks (each must be 0)
   events for an order that isn't live              0
@@ -73,3 +77,4 @@ window end (last regular-market jiffy, dropped): 09:15:12.026
   IOC remainders never cancelled                   0
 
 S2: PASS (0 failures)
+  09:15:04.907 BHARTIARTL-EQ: note: IOC 1000000000190494 stopped with 2410 left; the orders it could still trade with stay in the book

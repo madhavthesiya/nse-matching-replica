@@ -1,12 +1,12 @@
 # replicate --mode A output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
-# Engine commit: 061a319fd2eb
+# Engine commit: da720140b867
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-09T15:40:25Z",
-  "git_sha": "061a319fd2eb",
+  "timestamp_utc": "2026-12-09T20:33:22Z",
+  "git_sha": "da720140b867",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
@@ -21,7 +21,7 @@
 }
 
 Mode A (auction replay): our opening auction vs NSE's
-replay time: 2854 ms (includes two oracle runs)
+replay time: 1903 ms (includes two oracle runs)
 
 == Equilibrium price (S3)
   instruments with pre-open orders                 422
@@ -60,3 +60,4 @@ replay time: 2854 ms (includes two oracle runs)
 
 S3: PASS (0 failures)   S4: PASS (0 failures)   09:15 book: IDENTICAL
 Mode A overall: PASS
+  oracle: 09:15:04.907 BHARTIARTL-EQ: note: IOC 1000000000190494 stopped with 2410 left; the orders it could still trade with stay in the book
