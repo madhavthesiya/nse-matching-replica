@@ -214,6 +214,73 @@ void OrderBook::remove(Index::iterator it) {
 }
 
 // ---------------------------------------------------------------------------
+// Oracle operations (no matching, no listener events)
+// ---------------------------------------------------------------------------
+
+OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price price, Qty qty) {
+    if (qty <= 0) {
+        return OracleResult::NonPositiveQty;
+    }
+    if (price <= 0) {
+        return OracleResult::NonPositivePrice;
+    }
+    if (price % tick_ != 0) {
+        return OracleResult::OffTick;
+    }
+    if (index_.contains(id)) {
+        return OracleResult::DuplicateId;
+    }
+    const LevelMap& opposite_side = levels(opposite(side));
+    if (!opposite_side.empty() && crosses(side, price, opposite_side.begin()->first)) {
+        return OracleResult::WouldCross;
+    }
+    rest(id, side, price, qty);
+    debug_check();
+    return OracleResult::Ok;
+}
+
+OrderBook::OracleResult OrderBook::reduce_resting(OrderId id, Qty qty) {
+    const auto it = index_.find(id);
+    if (it == index_.end()) {
+        return OracleResult::UnknownId;
+    }
+    if (qty <= 0) {
+        return OracleResult::NonPositiveQty;
+    }
+    Order& o = *it->second;
+    if (qty > o.qty) {
+        return OracleResult::ExceedsQty;
+    }
+    if (qty == o.qty) {
+        remove(it);
+    } else {
+        o.qty -= qty;
+        o.level->second.total_qty -= qty;
+    }
+    debug_check();
+    return OracleResult::Ok;
+}
+
+OrderBook::OracleResult OrderBook::remove_resting(OrderId id) {
+    const auto it = index_.find(id);
+    if (it == index_.end()) {
+        return OracleResult::UnknownId;
+    }
+    remove(it);
+    debug_check();
+    return OracleResult::Ok;
+}
+
+std::optional<RestingOrder> OrderBook::find(OrderId id) const {
+    const auto it = index_.find(id);
+    if (it == index_.end()) {
+        return std::nullopt;
+    }
+    const Order& o = *it->second;
+    return RestingOrder{o.side, o.price, o.id, o.qty};
+}
+
+// ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------
 

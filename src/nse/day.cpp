@@ -2,7 +2,9 @@
 
 #include "nse/parse.hpp"
 
+#include <cstdlib>
 #include <fstream>
+#include <numeric>
 #include <stdexcept>
 
 namespace nse::data {
@@ -122,6 +124,49 @@ Day load_day(const std::filesystem::path& orders_file, const std::filesystem::pa
         }
     }
     return day;
+}
+
+std::vector<Price> infer_tick_sizes(const Day& day) {
+    std::vector<Price> gcd(day.instruments.size(), 0);
+    for (const OrderEvent& o : day.orders) {
+        if (o.price > 0) {
+            gcd[o.symbol] = std::gcd(gcd[o.symbol], o.price);
+        }
+    }
+    for (const TradeEvent& t : day.trades) {
+        gcd[t.symbol] = std::gcd(gcd[t.symbol], t.price);
+    }
+    std::vector<Price> ticks(gcd.size());
+    for (std::size_t s = 0; s < gcd.size(); ++s) {
+        ticks[s] = gcd[s] % 5 == 0 ? 5 : 1;
+    }
+    return ticks;
+}
+
+DataFiles find_data_files(const std::filesystem::path& data_dir) {
+    DataFiles f;
+    const std::filesystem::path cm = data_dir / "raw" / "cm" / "CM segment";
+    f.orders = cm / "CASH_Orders_DDMMYYYY.txt";
+    f.trades = cm / "CASH_Trades_DDMMYYYY.txt";
+    const std::filesystem::path bhav_dir = data_dir / "raw" / "bhavcopy";
+    if (std::filesystem::is_directory(bhav_dir)) {
+        for (const auto& entry : std::filesystem::directory_iterator(bhav_dir)) {
+            if (entry.path().extension() == ".csv") {
+                f.bhavcopy = entry.path();
+            }
+        }
+    }
+    return f;
+}
+
+std::filesystem::path default_data_dir() {
+    if (const char* env = std::getenv("NSE_DATA_DIR")) {
+        return env;
+    }
+    if (const char* home = std::getenv("HOME")) {
+        return std::filesystem::path(home) / "data" / "nse";
+    }
+    return "data/nse";
 }
 
 // ---------------------------------------------------------------------------

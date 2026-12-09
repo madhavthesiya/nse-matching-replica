@@ -47,6 +47,33 @@ public:
     // Bids from best to worst, then asks from best to worst; queue order within a price.
     std::vector<RestingOrder> snapshot() const;
 
+    // --- Oracle operations ----------------------------------------------------
+    // Change the book WITHOUT running the matching logic and without listener
+    // events. Used to replay NSE's own trades (replay Mode O) and to re-sync after
+    // a mismatch (Mode M). They keep every invariant: an insert that would cross
+    // the book is refused rather than performed.
+
+    enum class OracleResult : std::uint8_t {
+        Ok,
+        NonPositiveQty,
+        NonPositivePrice,
+        OffTick,
+        DuplicateId,
+        UnknownId,
+        WouldCross,  // insert_resting: the price crosses the opposite best price
+        ExceedsQty,  // reduce_resting: the fill is larger than the order's remaining quantity
+    };
+
+    // Places a limit order at the back of its price level, with no matching.
+    OracleResult insert_resting(OrderId id, Side side, Price price, Qty qty);
+    // Reduces a resting order by `qty` as if it had traded; removes it at zero.
+    // Keeps its queue position otherwise.
+    OracleResult reduce_resting(OrderId id, Qty qty);
+    // Removes a resting order silently (no listener event).
+    OracleResult remove_resting(OrderId id);
+    // The resting order with this ID, if any.
+    std::optional<RestingOrder> find(OrderId id) const;
+
     // Walks the whole book and checks every structural rule (see the .cpp).
     // Returns false and fills *why on the first violation. O(number of orders).
     bool check_invariants(std::string* why = nullptr) const;

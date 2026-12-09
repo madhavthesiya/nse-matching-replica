@@ -27,3 +27,9 @@ add_library(nse_testkit
   testkit/differential.cpp)
 target_include_directories(nse_testkit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_testkit PUBLIC nse_matching PRIVATE nse_warnings)
+
+# replay: drives the order books from the NSE day (Mode O now; Modes A and M later).
+add_library(nse_replay
+  replay/oracle.cpp)
+target_include_directories(nse_replay PUBLIC )
+target_link_libraries(nse_replay PUBLIC nse_matching nse_data PRIVATE nse_warnings)

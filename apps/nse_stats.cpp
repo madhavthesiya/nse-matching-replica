@@ -27,25 +27,6 @@ using namespace nse::data;
 
 namespace {
 
-struct Paths {
-    fs::path orders;
-    fs::path trades;
-    fs::path bhavcopy;
-};
-
-Paths find_paths(const fs::path& data_dir) {
-    Paths p;
-    const fs::path cm = data_dir / "raw" / "cm" / "CM segment";
-    p.orders = cm / "CASH_Orders_DDMMYYYY.txt";
-    p.trades = cm / "CASH_Trades_DDMMYYYY.txt";
-    for (const auto& entry : fs::directory_iterator(data_dir / "raw" / "bhavcopy")) {
-        if (entry.path().extension() == ".csv") {
-            p.bhavcopy = entry.path();
-        }
-    }
-    return p;
-}
-
 void heading(const char* title) { std::printf("\n== %s\n", title); }
 
 const char* session_name(Session s) { return s == Session::PreOpen ? "pre-open (PO)" : "regular (RM)"; }
@@ -57,12 +38,7 @@ double pct(std::size_t part, std::size_t whole) {
 } // namespace
 
 int main(int argc, char** argv) {
-    fs::path data_dir;
-    if (const char* env = std::getenv("NSE_DATA_DIR")) {
-        data_dir = env;
-    } else if (const char* home = std::getenv("HOME")) {
-        data_dir = fs::path(home) / "data" / "nse";
-    }
+    fs::path data_dir = default_data_dir();
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
@@ -73,7 +49,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    const Paths paths = find_paths(data_dir);
+    const DataFiles paths = find_data_files(data_dir);
     const auto t0 = std::chrono::steady_clock::now();
     const Day day = load_day(paths.orders, paths.trades);
     const auto t1 = std::chrono::steady_clock::now();
