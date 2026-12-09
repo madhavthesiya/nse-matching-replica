@@ -1,6 +1,7 @@
 // Mode O (oracle replay) on small hand-built days. Each test builds the events NSE
 // would log, runs the oracle, and checks both the counters and the final book.
 
+#include "replay/auction_replay.hpp"
 #include "replay/oracle.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -309,4 +310,81 @@ TEST_CASE("oracle: the tail of a sweep past the trade horizon is still applied")
     CHECK(r.max_trade_lag == 31);
     CHECK(r.s2_failures() == 0);
     CHECK(r.resting_orders_at_end == 0);
+}
+
+namespace {
+
+// A pre-open book where NSE's auction ran at 100.00: market orders fill last.
+DayBuilder auction_day() {
+    DayBuilder d;
+    d.add(kPreOpen + 1, 1, Session::PreOpen, Activity::Entry, Side::Buy, 5, 0); // market
+    d.add(kPreOpen + 2, 2, Session::PreOpen, Activity::Entry, Side::Buy, 5, 10'100);
+    d.add(kPreOpen + 3, 3, Session::PreOpen, Activity::Entry, Side::Buy, 5, 10'000);
+    d.add(kPreOpen + 4, 4, Session::PreOpen, Activity::Entry, Side::Sell, 12, 10'000);
+    d.add(kPreOpen + 5, 5, Session::PreOpen, Activity::Entry, Side::Sell, 3, 0); // market
+    d.add(kPreOpen + 6, 6, Session::PreOpen, Activity::Entry, Side::Sell, 7, 10'200);
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("Mode A: our auction matches NSE's and gives the same 09:15 book") {
+    DayBuilder d = auction_day();
+    d.trade(kAuction + 0, Session::PreOpen, 2, 4, 5, 10'000);
+    d.trade(kAuction + 1, Session::PreOpen, 3, 4, 5, 10'000);
+    d.trade(kAuction + 2, Session::PreOpen, 1, 4, 2, 10'000);
+    d.trade(kAuction + 3, Session::PreOpen, 1, 5, 3, 10'000);
+    d.rm(500, 999'999, Activity::Entry, Side::Buy, 1, 5'000); // the final-jiffy event
+    const auto r = nse::replay::run_auction(d.day, d.bhav);
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.nse_auctions == 1);
+    CHECK(r.price_match == 1);
+    CHECK(r.volume_match == 1);
+    CHECK(r.order_qty_match == 5);
+    CHECK(r.fill_lists_exact == 1);
+    CHECK(r.s3_failures() == 0);
+    CHECK(r.s4_failures() == 0);
+    CHECK(r.book_at_open_identical);
+    CHECK(r.oracle.s2_failures() == 0);
+    CHECK(r.oracle.resting_orders_at_open == 1); // only the 102.00 sell is left
+}
+
+TEST_CASE("Mode A: the same quantities in a different order fail only the exact-list check") {
+    DayBuilder d = auction_day();
+    // NSE fills the market buy before the 100.00 limit buy (not what our rule does), but
+    // every order still ends with the same filled quantity.
+    d.trade(kAuction + 0, Session::PreOpen, 2, 4, 5, 10'000);
+    d.trade(kAuction + 1, Session::PreOpen, 1, 4, 5, 10'000);
+    d.trade(kAuction + 2, Session::PreOpen, 3, 4, 2, 10'000);
+    d.trade(kAuction + 3, Session::PreOpen, 3, 5, 3, 10'000);
+    d.rm(500, 999'999, Activity::Entry, Side::Buy, 1, 5'000);
+    const auto r = nse::replay::run_auction(d.day, d.bhav);
+    CHECK(r.price_match == 1);
+    CHECK(r.s4_failures() == 0);
+    CHECK(r.fill_lists_exact == 0);
+}
+
+TEST_CASE("Mode A: a different filled quantity is an S4 failure") {
+    DayBuilder d = auction_day();
+    // NSE fills the 102.00 sell instead of the market sell: impossible at 100.00 under our
+    // model, and both orders' quantities differ.
+    d.trade(kAuction + 0, Session::PreOpen, 2, 4, 5, 10'000);
+    d.trade(kAuction + 1, Session::PreOpen, 3, 4, 5, 10'000);
+    d.trade(kAuction + 2, Session::PreOpen, 1, 4, 2, 10'000);
+    d.trade(kAuction + 3, Session::PreOpen, 1, 6, 3, 10'000);
+    d.rm(500, 999'999, Activity::Entry, Side::Buy, 1, 5'000);
+    const auto r = nse::replay::run_auction(d.day, d.bhav);
+    CHECK(r.price_match == 1);
+    CHECK(r.s4_failures() == 2); // order 5 (we fill 3, NSE 0) and order 6 (the reverse)
+    CHECK(r.fill_lists_exact == 0);
+    CHECK_FALSE(r.problems.empty());
+    CHECK_FALSE(r.book_at_open_identical);
+}
+
+TEST_CASE("Mode A: a price where NSE had no auction is reported") {
+    DayBuilder d = auction_day(); // crossed book, but NSE logged no auction trades
+    d.rm(500, 999'999, Activity::Entry, Side::Buy, 1, 5'000);
+    const auto r = nse::replay::run_auction(d.day, d.bhav);
+    CHECK(r.ours_only == 1);
+    CHECK(r.s3_failures() == 1);
 }

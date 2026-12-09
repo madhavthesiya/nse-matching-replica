@@ -1,0 +1,62 @@
+# replicate --mode A output (derived counts only; no raw NSE records)
+# Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
+# Engine commit: 061a319fd2eb
+# Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
+
+## Machine
+{
+  "timestamp_utc": "2026-12-09T15:40:25Z",
+  "git_sha": "061a319fd2eb",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835312,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+Mode A (auction replay): our opening auction vs NSE's
+replay time: 2854 ms (includes two oracle runs)
+
+== Equilibrium price (S3)
+  instruments with pre-open orders                 422
+  NSE auctions (instruments with auction trades)   344
+  our auctions (a price found)                     344
+  same price as NSE                                344
+  different price                                  0
+  NSE traded, we found no price                    0
+  we found a price, NSE did not trade              0
+  same total volume (of same price)                344
+  price = bhavcopy open (of those checked)         344
+    checked against bhavcopy                       344
+  max volume tied, decided by imbalance            173
+  still tied, decided by previous close            64
+    previous close exactly midway                  0
+  only market orders on both sides                 0
+
+== Allocation: candidate rules for market orders (instruments at the right price)
+  rule                                              orders ok orders bad exact lists
+  market orders first                                   15251       1701         72
+  market orders last                                    15600          0        344
+  market orders as limits at the auction price          15353       1276        118
+
+== Allocation (S4), rule: market orders last
+  orders NSE filled in the auction                 15600
+    same filled quantity from us                   15600
+  orders with a different filled quantity          0
+  instruments compared fill by fill                344
+    identical fill list, in order                  344
+
+== 09:15 book from our auction (oracle re-run)
+  book hash at 09:15:00 (ours)                     9ae958e9444c56e2
+  book hash at 09:15:00 (Mode O, NSE's auction)    9ae958e9444c56e2
+  identical                                        yes
+  S2 failures in the rest of the replay            0
+
+S3: PASS (0 failures)   S4: PASS (0 failures)   09:15 book: IDENTICAL
+Mode A overall: PASS

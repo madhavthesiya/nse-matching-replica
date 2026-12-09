@@ -1,13 +1,15 @@
 // replicate: replays the NSE sample day.
 //
-//   replicate --mode O [--data-dir DIR]     (default: $NSE_DATA_DIR, else ~/data/nse)
+//   replicate --mode O|A [--data-dir DIR]     (default: $NSE_DATA_DIR, else ~/data/nse)
 //
 // Mode O applies NSE's own trades to the order books and checks the result is
-// consistent (src/replay/oracle.hpp). Modes A (auction) and M (our matching) follow.
-// Exit status: 0 when every S2 check passes, 1 when any fails, 2 on bad usage.
+// consistent (src/replay/oracle.hpp). Mode A computes the opening auction ourselves
+// and compares it with NSE's (src/replay/auction_replay.hpp). Mode M follows.
+// Exit status: 0 when every check passes, 1 when any fails, 2 on bad usage.
 
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
+#include "replay/auction_replay.hpp"
 #include "replay/oracle.hpp"
 
 #include <chrono>
@@ -23,7 +25,7 @@ using namespace nse::data;
 namespace {
 
 int usage(const char* argv0) {
-    std::fprintf(stderr, "usage: %s --mode O [--data-dir DIR]\n", argv0);
+    std::fprintf(stderr, "usage: %s --mode O|A [--data-dir DIR]\n", argv0);
     return 2;
 }
 
@@ -91,6 +93,63 @@ void print_report(const replay::OracleReport& r, double ms) {
     }
 }
 
+void print_auction(const replay::AuctionReport& r, double ms) {
+    std::printf("Mode A (auction replay): our opening auction vs NSE's\n");
+    std::printf("replay time: %.0f ms (includes two oracle runs)\n", ms);
+
+    std::printf("\n== Equilibrium price (S3)\n");
+    line("instruments with pre-open orders", r.instruments_with_orders);
+    line("NSE auctions (instruments with auction trades)", r.nse_auctions);
+    line("our auctions (a price found)", r.our_auctions);
+    line("same price as NSE", r.price_match);
+    line("different price", r.price_mismatch);
+    line("NSE traded, we found no price", r.nse_only);
+    line("we found a price, NSE did not trade", r.ours_only);
+    line("same total volume (of same price)", r.volume_match);
+    line("price = bhavcopy open (of those checked)", r.bhav_open_match);
+    line("  checked against bhavcopy", r.bhav_open_checked);
+    line("max volume tied, decided by imbalance", r.decided_by_imbalance);
+    line("still tied, decided by previous close", r.decided_by_prev_close);
+    line("  previous close exactly midway", r.prev_close_midway);
+    line("only market orders on both sides", r.only_market_orders);
+
+    std::printf("\n== Allocation: candidate rules for market orders (instruments at the right price)\n");
+    std::printf("  %-48s %10s %10s %10s\n", "rule", "orders ok", "orders bad", "exact lists");
+    for (const auto& t : r.trials) {
+        std::printf("  %-48s %10zu %10zu %10zu\n", t.rule, t.order_qty_match, t.order_qty_mismatch,
+                    t.fill_lists_exact);
+    }
+
+    std::printf("\n== Allocation (S4), rule: %s\n", r.chosen_rule);
+    line("orders NSE filled in the auction", r.orders_filled_nse);
+    line("  same filled quantity from us", r.order_qty_match);
+    line("orders with a different filled quantity", r.order_qty_mismatch);
+    line("instruments compared fill by fill", r.fill_lists_compared);
+    line("  identical fill list, in order", r.fill_lists_exact);
+
+    std::printf("\n== 09:15 book from our auction (oracle re-run)\n");
+    std::printf("  %-48s %016llx\n", "book hash at 09:15:00 (ours)",
+                static_cast<unsigned long long>(r.oracle.book_hash_at_open));
+    std::printf("  %-48s %016llx\n", "book hash at 09:15:00 (Mode O, NSE's auction)",
+                static_cast<unsigned long long>(r.mode_o_hash_at_open));
+    std::printf("  %-48s %s\n", "identical", r.book_at_open_identical ? "yes" : "no");
+    line("S2 failures in the rest of the replay", r.oracle.s2_failures());
+
+    const bool pass = r.s3_failures() == 0 && r.s4_failures() == 0 && r.book_at_open_identical &&
+                      r.oracle.s2_failures() == 0;
+    std::printf("\nS3: %s (%zu failures)   S4: %s (%zu failures)   09:15 book: %s\n",
+                r.s3_failures() == 0 ? "PASS" : "FAIL", r.s3_failures(),
+                r.s4_failures() == 0 ? "PASS" : "FAIL", r.s4_failures(),
+                r.book_at_open_identical ? "IDENTICAL" : "DIFFERENT");
+    std::printf("Mode A overall: %s\n", pass ? "PASS" : "FAIL");
+    for (const std::string& p : r.problems) {
+        std::printf("  %s\n", p.c_str());
+    }
+    for (const std::string& p : r.oracle.problems) {
+        std::printf("  oracle: %s\n", p.c_str());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -106,7 +165,7 @@ int main(int argc, char** argv) {
             return usage(argv[0]);
         }
     }
-    if (mode != "O") {
+    if (mode != "O" && mode != "A") {
         return usage(argv[0]);
     }
 
@@ -115,6 +174,14 @@ int main(int argc, char** argv) {
         const Day day = load_day(files.orders, files.trades);
         const auto bhav = load_bhavcopy(files.bhavcopy);
         const auto t0 = std::chrono::steady_clock::now();
+        if (mode == "A") {
+            const replay::AuctionReport report = replay::run_auction(day, bhav);
+            const auto t1 = std::chrono::steady_clock::now();
+            print_auction(report, std::chrono::duration<double, std::milli>(t1 - t0).count());
+            const bool pass = report.s3_failures() == 0 && report.s4_failures() == 0 &&
+                              report.book_at_open_identical && report.oracle.s2_failures() == 0;
+            return pass ? 0 : 1;
+        }
         const replay::OracleReport report = replay::run_oracle(day, bhav);
         const auto t1 = std::chrono::steady_clock::now();
         print_report(report, std::chrono::duration<double, std::milli>(t1 - t0).count());
