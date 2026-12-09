@@ -3,3 +3,6 @@ target_link_libraries(diff_fuzz PRIVATE nse_testkit nse_warnings)
 
 add_executable(nse_stats nse_stats.cpp)
 target_link_libraries(nse_stats PRIVATE nse_data nse_warnings)
+
+add_executable(replicate replicate.cpp)
+target_link_libraries(replicate PRIVATE nse_replay nse_warnings)

@@ -54,6 +54,20 @@ struct Day {
 // Throws std::runtime_error naming the file, line number and reason on the first bad line.
 Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
 
+// Tick size per instrument, inferred from the data (docs/rules/tick-size.md):
+// 5 paise if every order and trade price is a multiple of 5, otherwise 1 paisa.
+std::vector<Price> infer_tick_sizes(const Day& day);
+
+// The usual locations under a data directory laid out by scripts/fetch_data.sh.
+struct DataFiles {
+    std::filesystem::path orders;
+    std::filesystem::path trades;
+    std::filesystem::path bhavcopy;
+};
+DataFiles find_data_files(const std::filesystem::path& data_dir);
+// $NSE_DATA_DIR, else ~/data/nse.
+std::filesystem::path default_data_dir();
+
 // --- bhavcopy (end-of-day summary per instrument) ---------------------------
 
 struct BhavRow {

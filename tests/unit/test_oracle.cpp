@@ -1,0 +1,312 @@
+// Mode O (oracle replay) on small hand-built days. Each test builds the events NSE
+// would log, runs the oracle, and checks both the counters and the final book.
+
+#include "replay/oracle.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+#include <vector>
+
+using namespace nse;
+using namespace nse::data;
+using nse::replay::OracleReport;
+using nse::replay::run_oracle;
+
+namespace {
+
+constexpr Jiffies kSecond = 65'536;
+constexpr Jiffies kMidnight = 16'171LL * 86'400 * kSecond; // 10 Apr 2024, 00:00 IST
+constexpr Jiffies kPreOpen = kMidnight + (9 * 3600) * kSecond;
+constexpr Jiffies kAuction = kMidnight + (9 * 3600 + 7 * 60 + 30) * kSecond;
+constexpr Jiffies kConvert = kMidnight + (9 * 3600 + 7 * 60 + 43) * kSecond;
+constexpr Jiffies kOpen = kMidnight + (9 * 3600 + 15 * 60) * kSecond;
+
+struct DayBuilder {
+    Day day;
+    SymbolId sym;
+    std::vector<BhavRow> bhav;
+
+    DayBuilder() : sym(day.instruments.intern("AAA", "EQ")) {
+        BhavRow row;
+        row.symbol = "AAA";
+        row.series = "EQ";
+        row.prev_close = 10'000;
+        bhav.push_back(row);
+    }
+
+    OrderEvent& add(Jiffies time, OrderId id, Session session, Activity activity, Side side, Qty qty,
+                    Price price) {
+        OrderEvent e;
+        e.time = time;
+        e.order_id = id;
+        e.symbol = sym;
+        e.session = session;
+        e.activity = activity;
+        e.side = side;
+        e.qty = qty;
+        e.price = price;
+        e.market = price == 0;
+        day.orders.push_back(e);
+        return day.orders.back();
+    }
+    OrderEvent& rm(Jiffies t, OrderId id, Activity a, Side s, Qty q, Price p) {
+        return add(kOpen + t, id, Session::Regular, a, s, q, p);
+    }
+    void trade(Jiffies time, Session session, OrderId buy, OrderId sell, Qty qty, Price price) {
+        TradeEvent t;
+        t.time = time;
+        t.trade_id = day.trades.size() + 1;
+        t.symbol = sym;
+        t.session = session;
+        t.price = price;
+        t.qty = qty;
+        t.buy_id = buy;
+        t.sell_id = sell;
+        day.trades.push_back(t);
+    }
+    void rm_trade(Jiffies t, OrderId buy, OrderId sell, Qty qty, Price price) {
+        trade(kOpen + t, Session::Regular, buy, sell, qty, price);
+    }
+    // The oracle drops the file's final jiffy, so every test ends with a throwaway event.
+    OracleReport run(Jiffies end = 1'000) {
+        rm(end, 999'999, Activity::Entry, Side::Buy, 1, 5'000);
+        return run_oracle(day, bhav);
+    }
+};
+
+} // namespace
+
+TEST_CASE("oracle: pre-open, auction, conversion, carry-over and a regular-market session") {
+    DayBuilder d;
+    // Pre-open collection.
+    d.add(kPreOpen + 1, 1, Session::PreOpen, Activity::Entry, Side::Buy, 100, 10'000);
+    d.add(kPreOpen + 2, 2, Session::PreOpen, Activity::Entry, Side::Sell, 60, 9'990);
+    d.add(kPreOpen + 3, 3, Session::PreOpen, Activity::Entry, Side::Sell, 30, 0); // market
+    d.add(kPreOpen + 4, 4, Session::PreOpen, Activity::Entry, Side::Sell, 20, 10'100);
+    d.add(kPreOpen + 5, 5, Session::PreOpen, Activity::Entry, Side::Buy, 5, 0); // market
+    // Auction at 10000, then NSE converts the unfilled market order 5 to a limit.
+    d.trade(kAuction, Session::PreOpen, 1, 2, 60, 10'000);
+    d.trade(kAuction, Session::PreOpen, 1, 3, 30, 10'000);
+    d.add(kConvert, 5, Session::PreOpen, Activity::Modify, Side::Buy, 5, 10'000);
+
+    // Regular market: a sell that trades with both carried bids.
+    d.rm(0, 6, Activity::Entry, Side::Sell, 12, 10'000);
+    d.rm_trade(3, 1, 6, 10, 10'000);
+    d.rm_trade(4, 5, 6, 2, 10'000);
+    // An IOC buy that takes the ask and has 10 left over, cancelled by NSE later.
+    d.rm(10, 7, Activity::Entry, Side::Buy, 30, 10'100).ioc = true;
+    d.rm_trade(12, 7, 4, 20, 10'100);
+    d.rm(20, 7, Activity::Cancel, Side::Buy, 30, 10'100).ioc = true;
+    // A resting sell, reduced in place, and a cancel of what is left of order 5.
+    d.rm(30, 8, Activity::Entry, Side::Sell, 5, 10'200);
+    d.rm(40, 8, Activity::Modify, Side::Sell, 3, 10'200);
+    d.rm(50, 5, Activity::Cancel, Side::Buy, 3, 10'000);
+
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.po_auction_trades == 2);
+    CHECK(r.po_conversions == 1);
+    CHECK(r.carried_orders == 3); // 1 (10 left), 4, 5
+    CHECK(r.carried_still_market == 0);
+    CHECK(r.resting_orders_at_open == 3);
+    CHECK(r.rm_trades_applied == 3);
+    CHECK(r.max_trade_lag == 4);
+    CHECK(r.ioc_remainders == 1);
+    CHECK(r.ioc_remainders_cancelled == 1);
+    CHECK(r.rm_events_final_jiffy == 1);
+    CHECK(r.resting_orders_at_end == 1); // order 8, 3 @ 102.00
+    CHECK(r.parked_at_end == 0);
+}
+
+TEST_CASE("oracle: the book hash is a function of the book only") {
+    DayBuilder a;
+    a.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    DayBuilder b;
+    b.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    b.rm(5, 2, Activity::Entry, Side::Buy, 4, 9'000);
+    b.rm(6, 2, Activity::Cancel, Side::Buy, 4, 9'000);
+    DayBuilder c;
+    c.rm(0, 1, Activity::Entry, Side::Sell, 11, 10'000);
+    CHECK(a.run().book_hash_at_end == b.run().book_hash_at_end);
+    CHECK(a.run().book_hash_at_end != c.run().book_hash_at_end);
+}
+
+TEST_CASE("oracle: a fill larger than the resting order is an overfill") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 20, 10'000);
+    d.rm_trade(11, 2, 1, 15, 10'000);
+    const OracleReport r = d.run();
+    CHECK(r.overfills == 1);
+    CHECK(r.s2_failures() == 1);
+}
+
+TEST_CASE("oracle: a trade with an order that was never seen is reported") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm_trade(5, 77, 1, 5, 10'000);
+    const OracleReport r = d.run();
+    CHECK(r.unknown_trade_parties == 1);
+    REQUIRE_FALSE(r.problems.empty());
+}
+
+TEST_CASE("oracle: a resting order trading away from its price is reported") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 10, 10'100);
+    d.rm_trade(11, 2, 1, 10, 10'050);
+    const OracleReport r = d.run();
+    CHECK(r.resting_price_mismatches == 1);
+    CHECK(r.resting_orders_at_end == 0);
+}
+
+TEST_CASE("oracle: a limit order that should have traded but didn't crosses the book") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 10, 10'100); // no trade logged
+    const OracleReport r = d.run();
+    CHECK(r.crossed == 1);
+    CHECK(r.parked_at_end == 1);
+}
+
+TEST_CASE("oracle: an IOC remainder with no cancel record is unresolved") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 30, 10'000).ioc = true;
+    d.rm_trade(12, 2, 1, 10, 10'000);
+    const OracleReport r = d.run();
+    CHECK(r.ioc_remainders == 1);
+    CHECK(r.ioc_unresolved == 1);
+}
+
+TEST_CASE("oracle: an IOC remainder near the cut is a boundary effect, not a failure") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(990, 2, Activity::Entry, Side::Buy, 30, 10'000).ioc = true;
+    d.rm_trade(992, 2, 1, 10, 10'000);
+    const OracleReport r = d.run(1'000);
+    CHECK(r.ioc_unresolved == 0);
+    CHECK(r.s2_failures() == 0);
+}
+
+TEST_CASE("oracle: events and trades in the final jiffy are dropped") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(1'000, 2, Activity::Entry, Side::Buy, 10, 10'000); // same jiffy as the cut
+    d.rm_trade(1'002, 2, 1, 10, 10'000);
+    const OracleReport r = d.run(1'000);
+    CHECK(r.rm_events_final_jiffy == 2);
+    CHECK(r.rm_trades_boundary == 1);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1);
+}
+
+TEST_CASE("oracle: a stop-loss waits parked, then rests once it is triggered") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Buy, 5, 9'900);
+    auto& sl = d.rm(5, 2, Activity::Entry, Side::Sell, 10, 9'800);
+    sl.stop_loss = true;
+    sl.trigger = 9'900;
+    // Order 3 trades at 99.00, which triggers the stop-loss: it takes the last 4 of
+    // the bid, and its other 6 rest as an ask at its limit, 98.00. NSE logs both
+    // trades under order 3's event.
+    d.rm(20, 3, Activity::Entry, Side::Sell, 1, 9'900);
+    d.rm_trade(21, 1, 3, 1, 9'900);
+    d.rm_trade(22, 1, 2, 4, 9'900);
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.stop_loss_parked == 1);
+    CHECK(r.stop_loss_activated == 1);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1);
+    CHECK(r.parked_at_end == 0);
+}
+
+TEST_CASE("oracle: a repeated entry record is a stop-loss trigger") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Buy, 10, 9'900);
+    for (const Jiffies t : {Jiffies{5}, Jiffies{6}}) { // entry, then the trigger record
+        auto& sl = d.rm(t, 2, Activity::Entry, Side::Sell, 4, 9'800);
+        sl.stop_loss = true;
+        sl.trigger = 9'900;
+    }
+    d.rm_trade(7, 1, 2, 4, 9'900);
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.stop_loss_parked == 1);
+    CHECK(r.stop_loss_trigger_records == 1);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1); // order 1, 6 left
+    CHECK(r.parked_at_end == 0);
+}
+
+TEST_CASE("oracle: a triggered stop-loss that does not fill rests as a limit order") {
+    DayBuilder d;
+    for (const Jiffies t : {Jiffies{5}, Jiffies{6}}) {
+        auto& sl = d.rm(t, 2, Activity::Entry, Side::Sell, 4, 9'800);
+        sl.stop_loss = true;
+    }
+    const OracleReport r = d.run();
+    CHECK(r.stop_loss_trigger_records == 1);
+    CHECK(r.resting_orders_at_end == 1);
+    CHECK(r.s2_failures() == 0);
+}
+
+TEST_CASE("oracle: self-trade prevention cancels the resting order, no trade") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 5, 10'000); // same client: no trade
+    d.rm(11, 1, Activity::Cancel, Side::Sell, 10, 10'000);
+    const OracleReport r = d.run();
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.self_trade_events == 1);
+    CHECK(r.self_trade_cancels == 1);
+    CHECK(r.max_self_trade_lag == 1);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 1); // order 2
+    CHECK(r.parked_at_end == 0);
+}
+
+TEST_CASE("oracle: a cross is not excused by a cancel that comes too late") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 5, 10'000);
+    d.rm(40, 1, Activity::Cancel, Side::Sell, 10, 10'000); // 30 jiffies later
+    const OracleReport r = d.run();
+    CHECK(r.self_trade_events == 0);
+    CHECK(r.crossed == 1);
+}
+
+TEST_CASE("oracle: a cross is not excused unless every crossed order is cancelled") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(1, 3, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 5, 10'000);
+    d.rm(11, 1, Activity::Cancel, Side::Sell, 10, 10'000); // order 3 is never cancelled
+    const OracleReport r = d.run();
+    CHECK(r.self_trade_events == 0);
+    CHECK(r.crossed == 1);
+}
+
+TEST_CASE("oracle: the tail of a sweep past the trade horizon is still applied") {
+    DayBuilder d;
+    for (OrderId i = 0; i < 30; ++i) {
+        d.rm(static_cast<Jiffies>(i), 100 + i, Activity::Entry, Side::Sell, 1, 10'000);
+    }
+    // A buy just before the cut sweeps all 30; NSE stamps each fill 1 jiffy later,
+    // so the last one lands past window_end + 20.
+    d.rm(990, 2, Activity::Entry, Side::Buy, 30, 10'000);
+    for (OrderId i = 0; i < 30; ++i) {
+        d.rm_trade(992 + static_cast<Jiffies>(i), 2, 100 + i, 1, 10'000);
+    }
+    const OracleReport r = d.run(1'000);
+    INFO((r.problems.empty() ? std::string("no problems") : r.problems.front()));
+    CHECK(r.rm_trades_applied == 30);
+    CHECK(r.rm_trades_sweep_tail == 1);
+    CHECK(r.max_first_fill_lag == 2);
+    CHECK(r.max_trade_lag == 31);
+    CHECK(r.s2_failures() == 0);
+    CHECK(r.resting_orders_at_end == 0);
+}

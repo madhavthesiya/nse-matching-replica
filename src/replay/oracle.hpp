@@ -1,0 +1,86 @@
+#pragma once
+
+// Mode O (oracle replay): apply every NSE order event and NSE's OWN trades to
+// per-instrument order books, without our matching logic, and check that the
+// result is always consistent. It proves the parser, the event model and the book
+// before any of our matching is judged (plan section 10.2).
+//
+// Checks (success criterion S2):
+//   - no event or trade refers to an order that isn't live
+//   - no fill is larger than the order's remaining quantity
+//   - after each event and the trades it caused, the book is not crossed
+//   - each trade's resting order sits in the book at the trade price
+//   - IOC remainders are cancelled by a later cancel record
+//
+// The algorithm is described step by step in oracle.cpp.
+
+#include "nse/day.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace nse::replay {
+
+struct OracleReport {
+    Jiffies window_end = 0; // last regular-market order time; that final jiffy is dropped
+
+    // --- pre-open and the auction -------------------------------------------
+    std::size_t po_events = 0;
+    std::size_t po_auction_trades = 0;
+    std::size_t po_conversions = 0;       // market -> limit modifies, incl. NSE's post-auction ones
+    std::size_t carried_orders = 0;       // pre-open orders moved into the 09:15 books
+    std::size_t carried_still_market = 0; // never converted: priced at prev close (see .cpp)
+    std::size_t carry_refused = 0;        // would have crossed the 09:15 book, or off tick
+
+    // --- regular market -----------------------------------------------------
+    std::size_t rm_events = 0;
+    std::size_t rm_events_final_jiffy = 0; // dropped: the file is cut inside this jiffy
+    std::size_t rm_trades_considered = 0;  // up to window_end + 20 jiffies, plus sweep tails
+    std::size_t rm_trades_sweep_tail = 0;  // past that horizon, continuing a sweep
+    std::size_t rm_trades_applied = 0;
+    std::size_t rm_trades_boundary = 0;    // caused by an event at/after the cut
+    std::size_t rm_trades_at_open = 0;     // between two carried-over orders, applied at 09:15
+    Jiffies max_first_fill_lag = 0;        // event time to its first trade's time
+    Jiffies max_trade_lag = 0;             // event time to its last trade's time (sweeps)
+
+    std::size_t ioc_remainders = 0;
+    std::size_t ioc_remainders_cancelled = 0; // by their later cancel record (expected: all)
+    std::size_t market_remainders = 0;
+    std::size_t market_remainders_referenced = 0; // later modified, cancelled or traded
+    std::size_t self_trade_events = 0;  // an order met the same client: NSE cancelled the resting side
+    std::size_t self_trade_cancels = 0; // resting orders cancelled that way
+    Jiffies max_self_trade_lag = 0;     // arrival to the resting order's cancel record
+    std::size_t stop_loss_parked = 0;          // entered with a trigger, waiting
+    std::size_t stop_loss_trigger_records = 0; // NSE repeats the entry record on trigger
+    std::size_t stop_loss_activated = 0;       // traded while waiting, with no trigger record
+
+    // --- S2 failures (all must be zero) ----------------------------------------
+    std::size_t unknown_order_events = 0; // modify/cancel of an order that isn't live
+    std::size_t unknown_trade_parties = 0;
+    std::size_t overfills = 0;
+    std::size_t crossed = 0;              // a limit order's remainder would cross the book
+    std::size_t insert_refused = 0;       // the book refused a remainder for another reason (tick, price)
+    std::size_t resting_price_mismatches = 0;
+    std::size_t wrong_side = 0;           // a trade's buy order is not a buy, or vice versa
+    std::size_t ioc_unresolved = 0;       // IOC remainder with no cancel record before the cut
+
+    // --- end state ------------------------------------------------------------
+    std::size_t resting_orders_at_open = 0; // 09:15:00, after carry-over
+    std::uint64_t book_hash_at_open = 0;    // FNV-1a over every book's snapshot at 09:15
+    std::size_t resting_orders_at_end = 0;
+    std::uint64_t book_hash_at_end = 0;
+    std::size_t parked_at_end = 0;
+
+    std::vector<std::string> problems; // the first few S2 failures, described
+
+    std::size_t s2_failures() const {
+        return unknown_order_events + unknown_trade_parties + overfills + crossed + insert_refused +
+               resting_price_mismatches + wrong_side + ioc_unresolved;
+    }
+};
+
+OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy);
+
+} // namespace nse::replay

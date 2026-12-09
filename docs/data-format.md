@@ -97,5 +97,8 @@ Produced by `apps/nse_stats`. The full output is in
 
 - **Tick size differs by instrument.** 91 instruments have prices that aren't multiples of 5 paise, so their tick is 1 paisa (treasury bills, G-secs, ETFs, InvITs/REITs). See [rules/tick-size.md](rules/tick-size.md).
 - **Pre-open market orders carry over.** 10 of 6,231 pre-open market orders are modified or cancelled after 09:15, so unfilled auction market orders enter continuous trading.
-- **Regular-market market orders:** 6 of 2,718 are modified or cancelled later, so their unfilled part stayed in the book. Mode O replay settles what happens to the rest.
+- **Regular-market market orders:** 6 of 2,718 are modified or cancelled later, so their unfilled part stayed in the book. In Mode O, 24 regular-market market orders leave a remainder after their fills. 7 of those are referenced again later; the other 17 have no later record before the cut. Whether NSE keeps or drops such a remainder is still open; Mode M settles it with a rule switch.
+- **Stop-loss trigger = repeated entry record.** 180 of 180 repeated entries are identical SL records. See [rules/stop-loss-trigger.md](rules/stop-loss-trigger.md).
+- **Self-trade prevention.** 7 times an order met resting orders that NSE cancelled within 3 jiffies, with no trade. See [rules/self-trade-prevention.md](rules/self-trade-prevention.md).
+- **Trade timestamps.** First fill ≤ 6 jiffies after its event; each later fill of a sweep is stamped 1 jiffy later (up to +215). See [rules/trade-timestamps.md](rules/trade-timestamps.md).
 - **Burst size:** 11.6 regular-market events per ms on average, at most 66 in any 1 ms window, and 16,041 in the busiest second.
