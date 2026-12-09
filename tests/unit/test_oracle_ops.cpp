@@ -79,3 +79,18 @@ TEST_CASE("oracle operations and normal matching work on the same book", "[oracl
           std::vector<Event>{Event::accepted(2), Event::trade(2, 1, Side::Buy, 10'005, 3)});
     CHECK(*f.book.find(1) == RestingOrder{Side::Sell, 10'005, 1, 2});
 }
+
+TEST_CASE("insert_resting takes an iceberg's slice and refuses a bad one", "[oracle][iceberg]") {
+    Fixture f;
+    CHECK(f.book.insert_resting(1, Side::Buy, 10'000, 100, 10) == R::Ok);
+    CHECK(f.book.shown(1) == 10); // 0: a full slice
+    CHECK(f.book.insert_resting(2, Side::Buy, 10'000, 100, 10, 4) == R::Ok);
+    CHECK(f.book.shown(2) == 4);
+    CHECK(f.book.insert_resting(3, Side::Buy, 10'000, 100, 10, 11) == R::BadSlice);
+    CHECK(f.book.insert_resting(3, Side::Buy, 10'000, 100, -1) == R::BadSlice);
+    CHECK(f.book.insert_resting(3, Side::Buy, 10'000, 5, 0, 4) == R::BadSlice); // plain: all
+    CHECK(f.book.reduce_resting(2, 97) == R::Ok);
+    CHECK(f.book.shown(2) == 3); // never more than is left
+    std::string why;
+    CHECK(f.book.check_invariants(&why));
+}

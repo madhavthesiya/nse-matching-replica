@@ -54,6 +54,7 @@ struct MatchingReport {
 
     std::size_t self_trade_events = 0;  // incoming orders that passed a same-client order
     std::size_t self_trade_removed = 0; // resting orders removed that way
+    std::size_t resync_bad_slices = 0;  // oracle slices the engine refused on re-sync (should be 0)
 
     OracleReport oracle; // the lockstep oracle's own report (must still pass S2)
 };

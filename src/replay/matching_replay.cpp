@@ -67,6 +67,7 @@ struct ParkedStop {
     Qty qty = 0;
     bool market = false;
     bool ioc = false;
+    Qty disclosed = 0;
 };
 
 std::string describe(const std::vector<Fill>& fills) {
@@ -131,12 +132,36 @@ public:
 
 private:
     // Makes the engine's book for one instrument a copy of NSE's (the oracle's), queue
-    // order included.
+    // order and iceberg slices included.
     void resync(SymbolId s) {
         books_[s] = std::make_unique<OrderBook>(recorder_, ticks_[s]);
         for (const RestingOrder& o : nse_book(s)) {
-            books_[s]->insert_resting(o.id, o.side, o.price, o.qty);
+            const OrderSlice slice = oracle_.slice(o.id);
+            if (books_[s]->insert_resting(o.id, o.side, o.price, o.qty, slice.disclosed, slice.shown) ==
+                OrderBook::OracleResult::BadSlice) {
+                ++r_.resync_bad_slices; // should not happen: the oracle keeps 0 < shown <= qty
+                books_[s]->insert_resting(o.id, o.side, o.price, o.qty);
+            }
         }
+    }
+
+    // Whether the orders this event touched show the same slice in our book as in NSE's.
+    // The books agreed before the event (or were re-synced), and a slice changes only
+    // when its order is entered, modified or filled, so checking these is enough.
+    bool same_slices(SymbolId s, OrderId own, const std::vector<Fill>& ours,
+                     const std::vector<Fill>& theirs) const {
+        const auto same = [&](OrderId id) { return books_[s]->shown(id) == oracle_.slice(id).shown; };
+        if (!same(own)) {
+            return false;
+        }
+        for (const auto* fills : {&ours, &theirs}) {
+            for (const Fill& f : *fills) {
+                if (!same(f.buy) || !same(f.sell)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // NSE's book for an instrument, without the orders already removed by self-trade
@@ -176,6 +201,10 @@ private:
                 !nse_parties.contains(o.id)) {
                 removed.push_back(o.id);
             } else {
+                // The whole order, even for an iceberg that would give only a slice and
+                // let the walk reach further: counting slices found ~36 more "self-trades"
+                // whose cancels came 4-20 jiffies later (coincidence, not NSE's 1-3), and
+                // matched no more trades.
                 qty -= o.qty;
             }
         }
@@ -187,7 +216,8 @@ private:
         r_.self_trade_events += !removed.empty();
     }
 
-    void submit(OrderBook& book, OrderId id, Side side, bool market, bool ioc, Price price, Qty qty) {
+    void submit(OrderBook& book, OrderId id, Side side, bool market, bool ioc, Price price, Qty qty,
+                Qty disclosed) {
         prevent_self_trades(book, id, side, market, price, qty, now_, nse_parties_);
         NewOrder o;
         o.id = id;
@@ -195,6 +225,7 @@ private:
         o.type = market ? OrderType::Market : ioc ? OrderType::Ioc : OrderType::Limit;
         o.price = price;
         o.qty = qty;
+        o.disclosed = disclosed;
         book.add(o);
     }
 
@@ -229,26 +260,27 @@ private:
                 const ParkedStop p = it->second;
                 parked_.erase(it);
                 stop_loss = true;
-                submit(book, e.order_id, p.side, p.market, p.ioc, p.price, p.qty);
+                submit(book, e.order_id, p.side, p.market, p.ioc, p.price, p.qty, p.disclosed);
             } else if (e.stop_loss) {
-                parked_[e.order_id] = ParkedStop{e.side, e.price, e.qty, e.market, e.ioc};
+                parked_[e.order_id] = ParkedStop{e.side, e.price, e.qty, e.market, e.ioc, e.disclosed};
             } else {
-                submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty);
+                submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, e.disclosed);
             }
             break;
         case Activity::Modify:
             if (book.contains(e.order_id)) {
                 if (e.market || e.price == 0) {
                     book.cancel(e.order_id);
-                    submit(book, e.order_id, e.side, true, false, 0, e.qty);
+                    submit(book, e.order_id, e.side, true, false, 0, e.qty, e.disclosed);
                 } else {
                     prevent_self_trades(book, e.order_id, e.side, false, e.price, e.qty, now_, nse_parties_);
-                    book.modify(e.order_id, e.price, e.qty);
+                    book.modify(e.order_id, e.price, e.qty, e.disclosed);
                 }
             } else if (const auto it = parked_.find(e.order_id); it != parked_.end()) {
                 it->second.price = e.price;
                 it->second.qty = e.qty;
                 it->second.market = e.market;
+                it->second.disclosed = e.disclosed;
                 stop_loss = true;
             } else {
                 dropped = true;
@@ -282,7 +314,8 @@ private:
         traded_[s] = traded_[s] || !theirs.empty();
 
         const bool fills_ok = recorder_.fills == theirs;
-        const bool book_ok = fills_ok && book.snapshot() == nse_book(s);
+        const bool book_ok = fills_ok && book.snapshot() == nse_book(s) &&
+                             same_slices(s, e.order_id, recorder_.fills, theirs);
         if (fills_ok && book_ok) {
             ++r_.events_matched;
             r_.trades_matched += theirs.size();

@@ -37,12 +37,16 @@ public:
 
     void add(const NewOrder& order);
     void cancel(OrderId id);
-    void modify(OrderId id, Price new_price, Qty new_qty);
+    // NSE's modify carries the order's whole new state, disclosed quantity included.
+    void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     bool contains(OrderId id) const { return index_.contains(id); }
     std::size_t order_count() const { return index_.size(); }
+    // What a resting order shows now (its whole quantity unless it is an iceberg); 0 if
+    // it isn't resting.
+    Qty shown(OrderId id) const;
 
     // Bids from best to worst, then asks from best to worst; queue order within a price.
     std::vector<RestingOrder> snapshot() const;
@@ -62,12 +66,15 @@ public:
         UnknownId,
         WouldCross,  // insert_resting: the price crosses the opposite best price
         ExceedsQty,  // reduce_resting: the fill is larger than the order's remaining quantity
+        BadSlice,    // insert_resting: negative disclosed, or shown outside 0..qty
     };
 
-    // Places a limit order at the back of its price level, with no matching.
-    OracleResult insert_resting(OrderId id, Side side, Price price, Qty qty);
-    // Reduces a resting order by `qty` as if it had traded; removes it at zero.
-    // Keeps its queue position otherwise.
+    // Places a limit order at the back of its price level, with no matching. An
+    // iceberg gives its disclosed quantity and what it shows now (0: a full slice).
+    OracleResult insert_resting(OrderId id, Side side, Price price, Qty qty, Qty disclosed = 0,
+                                Qty shown = 0);
+    // Reduces a resting order by `qty` with no slice rules (the caller applies them);
+    // removes it at zero. Keeps its queue position otherwise.
     OracleResult reduce_resting(OrderId id, Qty qty);
     // Removes a resting order silently (no listener event).
     OracleResult remove_resting(OrderId id);
@@ -104,7 +111,9 @@ private:
         Side side = Side::Buy;
         Price price = 0;
         Qty qty = 0; // remaining quantity
-        Seq seq = 0; // entry stamp; only used by check_invariants to verify FIFO order
+        Qty disclosed = 0; // iceberg slice size; 0 = not an iceberg
+        Qty shown = 0;     // what it shows now: qty, or the current slice of an iceberg
+        Seq seq = 0; // place in the queue; only used by check_invariants to verify FIFO order
         Order* prev = nullptr;
         Order* next = nullptr;
         LevelMap::iterator level; // lets cancel erase an empty level without a search
@@ -117,8 +126,21 @@ private:
         return side == Side::Buy ? bids_ : asks_;
     }
 
-    Qty match(OrderId aggressor, Side side, bool is_market, Price limit, Qty qty);
-    void rest(OrderId id, Side side, Price price, Qty qty);
+    // An order being matched: what is left of it, and its own iceberg slice, which
+    // its fills use up too (docs/rules/disclosed-quantity.md).
+    struct Incoming {
+        OrderId id = 0;
+        Side side = Side::Buy;
+        bool is_market = false;
+        Price limit = 0;
+        Qty qty = 0;
+        Qty disclosed = 0;
+        Qty slice = 0;
+    };
+
+    void match(Incoming& in);
+    void rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown);
+    void link_back(Order& order) noexcept;
     void unlink(Order& order) noexcept;
     void remove(Index::iterator it);
     void debug_check() const;

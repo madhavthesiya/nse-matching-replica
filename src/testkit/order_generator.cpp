@@ -38,13 +38,15 @@ std::string to_string(const Command& c) {
                                                             : "market";
         return "new " + std::string(type) + " " + to_string(c.order.side) + " id " +
                std::to_string(c.order.id) + " " + std::to_string(c.order.qty) + "@" +
-               std::to_string(c.order.price);
+               std::to_string(c.order.price) +
+               (c.order.disclosed != 0 ? " dq " + std::to_string(c.order.disclosed) : "");
     }
     case Command::Kind::Cancel:
         return "cancel id " + std::to_string(c.id);
     case Command::Kind::Modify:
         return "modify id " + std::to_string(c.id) + " to " + std::to_string(c.qty) + "@" +
-               std::to_string(c.price);
+               std::to_string(c.price) +
+               (c.disclosed != 0 ? " dq " + std::to_string(c.disclosed) : "");
     }
     return "?";
 }
@@ -79,6 +81,19 @@ Qty OrderGenerator::random_qty() {
     return rng_.percent(5) ? rng_.between(100, 1000) : rng_.between(1, 100);
 }
 
+// A disclosed quantity: usually a real iceberg slice (about a tenth to a half of the
+// order, as on NSE), sometimes the whole order (NSE often sends that), sometimes tiny.
+Qty OrderGenerator::random_disclosed(Qty qty) {
+    switch (rng_.below(4)) {
+    case 0:
+        return qty;
+    case 1:
+        return rng_.between(1, 3);
+    default:
+        return std::max<Qty>(1, qty / rng_.between(2, 10));
+    }
+}
+
 Command OrderGenerator::new_order(OrderType type) {
     Command c;
     c.kind = Command::Kind::New;
@@ -87,8 +102,12 @@ Command OrderGenerator::new_order(OrderType type) {
     c.order.type = type;
     c.order.qty = random_qty();
     c.order.price = type == OrderType::Market ? 0 : limit_price(c.order.side);
+    if (type == OrderType::Limit && cfg_.iceberg_pct > 0 && rng_.percent(cfg_.iceberg_pct)) {
+        c.order.disclosed = random_disclosed(c.order.qty);
+    }
     if (type == OrderType::Limit) {
-        live_.push_back(Tracked{c.order.id, c.order.side, c.order.price, c.order.qty});
+        live_.push_back(
+            Tracked{c.order.id, c.order.side, c.order.price, c.order.qty, c.order.disclosed});
     }
     return c;
 }
@@ -129,8 +148,14 @@ Command OrderGenerator::modify() {
         c.qty = t.qty;
         break;
     }
+    // NSE's modify repeats the disclosed quantity; sometimes it changes it.
+    c.disclosed = t.disclosed;
+    if (cfg_.iceberg_pct > 0 && rng_.percent(cfg_.iceberg_pct)) {
+        c.disclosed = rng_.percent(25) ? 0 : random_disclosed(c.qty);
+    }
     t.price = c.price;
     t.qty = c.qty;
+    t.disclosed = c.disclosed;
     return c;
 }
 
@@ -139,7 +164,7 @@ Command OrderGenerator::bad_command() {
     if (!live_.empty() && live_.back().id == c.order.id) {
         live_.pop_back(); // this one will be rejected, so don't track it
     }
-    switch (rng_.below(7)) {
+    switch (rng_.below(cfg_.iceberg_pct > 0 ? 8 : 7)) {
     case 0:
         c.order.qty = 0;
         break;
@@ -163,6 +188,9 @@ Command OrderGenerator::bad_command() {
         c.id = next_id_ + 1'000'000;
         c.price = mid_;
         c.qty = 10;
+        break;
+    case 7: // a negative disclosed quantity
+        c.order.disclosed = -rng_.between(1, 10);
         break;
     default: // modify a known order to an invalid quantity or price
         if (!live_.empty()) {

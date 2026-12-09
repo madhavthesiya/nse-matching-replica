@@ -75,18 +75,6 @@ struct OrderState {
     Qty visible = 0;        // in the book: what is shown now (docs/rules/disclosed-quantity.md)
 };
 
-// What a resting order shows: its disclosed quantity, or all of it if that is 0 or more.
-Qty visible_slice(Qty disclosed, Qty remaining) {
-    return disclosed > 0 && disclosed < remaining ? disclosed : remaining;
-}
-
-// One fill against an iceberg's current slice (docs/rules/disclosed-quantity.md):
-// it takes from the slice, and a fill that uses the slice up brings a full new one;
-// any extra does not carry over. Returns the slice shown after the fill.
-Qty slice_after_fill(Qty disclosed, Qty slice, Qty fill) {
-    return fill >= slice ? disclosed : slice - fill;
-}
-
 struct InFlight {
     bool active = false;
     OrderId id = 0;
@@ -175,6 +163,13 @@ public:
         return it == groups_.end() ? kEmpty : it->second;
     }
     const OrderBook& book(SymbolId s) const { return *books_[s]; }
+    OrderSlice slice(OrderId id) const {
+        const auto it = orders_.find(id);
+        if (it == orders_.end() || it->second.where != Where::Book) {
+            return {};
+        }
+        return {it->second.disclosed, it->second.visible};
+    }
     const OracleReport& report() const { return r_; }
 
 private:
@@ -277,7 +272,7 @@ private:
         if (result == OrderBook::OracleResult::Ok) {
             st.where = Where::Book;
             st.park = Park::None;
-            st.visible = visible_slice(slice > 0 ? slice : st.disclosed, qty);
+            st.visible = iceberg::shown(slice > 0 ? slice : st.disclosed, qty);
             return;
         }
         if (result == OrderBook::OracleResult::WouldCross && may_self_trade &&
@@ -530,7 +525,7 @@ private:
                 x.qty -= t.qty;
                 x.traded = true;
                 if (x.slice > 0) {
-                    x.slice = slice_after_fill(orders_[x.id].disclosed, x.slice, t.qty);
+                    x.slice = iceberg::slice_after_fill(orders_[x.id].disclosed, x.slice, t.qty);
                 }
                 if (x.qty < 0) {
                     ++r_.overfills;
@@ -583,7 +578,8 @@ private:
                                     std::to_string(st->visible) + ") of " + std::to_string(party) +
                                     " while other orders wait at its price");
                     }
-                    st->visible = visible_slice(slice_after_fill(st->disclosed, st->visible, t.qty), after);
+                    st->visible = iceberg::shown(
+                        iceberg::slice_after_fill(st->disclosed, st->visible, t.qty), after);
                     ++r_.iceberg_replenishments;
                     replenished = true;
                 } else {
@@ -662,7 +658,9 @@ private:
                 const RestingOrder cur = *book.find(e.order_id);
                 if (cur.price == e.price && e.qty <= cur.qty) {
                     book.modify(e.order_id, e.price, e.qty); // keeps priority, can't cross
-                    st->visible = std::min(st->visible, visible_slice(e.disclosed, e.qty));
+                    st->visible = e.disclosed > 0 && e.disclosed < e.qty
+                                      ? std::min(st->visible, e.disclosed)
+                                      : e.qty;
                     break;
                 }
             }
@@ -802,6 +800,7 @@ const std::vector<std::size_t>& OracleReplay::trades_of(std::size_t event_index)
     return impl_->oracle.trades_of(event_index);
 }
 const OrderBook& OracleReplay::book(SymbolId symbol) const { return impl_->oracle.book(symbol); }
+OrderSlice OracleReplay::slice(OrderId id) const { return impl_->oracle.slice(id); }
 const OracleReport& OracleReplay::report() const { return impl_->oracle.report(); }
 OracleReport OracleReplay::finish() { return impl_->oracle.finish(); }
 

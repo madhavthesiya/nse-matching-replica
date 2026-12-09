@@ -73,6 +73,23 @@ For an order with `0 < DQ < remaining` (otherwise everything is shown):
    unchanged (even if it moves price and loses its place); with a new DQ it shows a full new
    slice. A modify that keeps its place keeps its slice (capped at the new quantity).
 
+## In the engine
+`OrderBook` and `ReferenceBook` implement the same five rules (`NewOrder::disclosed`,
+`modify(..., disclosed)`, `shown(id)`; [matching-rules.md](../matching-rules.md) section 5a). The
+differential tester gives 20% of random limit orders a disclosed quantity and compares every
+order's shown slice as well as the book; `scripts/mutation_check.sh` plants six iceberg bugs, and
+each one fails the tests.
+
+Mode M (our engine deciding every trade), before and after:
+
+| | before | after |
+| --- | --- | --- |
+| NSE trades matched before each instrument's first difference | 49.64% | **98.12%** |
+| NSE trades matched with re-sync | 81.87% | **99.72%** |
+| instruments never diverged (of 288 with trades) | 214 | **282** |
+| events with a difference | 240 | **6** |
+| of which involve an iceberg | 237 | 3 |
+
 **Confidence:** high for rules 1-5 (0 exceptions in 2,270 fills, and each traced by hand).
 Rule 4 is one fill, not two slice fills merged into one record: merging would leave BHARTIARTL
 205418 showing 44 - 7 = 37 after its 15, but NSE's next fill is 44. When fills of slices are

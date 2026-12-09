@@ -105,6 +105,12 @@ OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& 
 //   OracleReport r = o.finish();
 //
 // `day` and `bhavcopy` must outlive the object.
+// A resting order's iceberg state in the oracle (docs/rules/disclosed-quantity.md).
+struct OrderSlice {
+    Qty disclosed = 0; // as NSE logged it; 0 = not an iceberg
+    Qty shown = 0;     // what it shows now; 0 if the order is not in the book
+};
+
 class OracleReplay {
 public:
     OracleReplay(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,
@@ -120,6 +126,7 @@ public:
     // Indexes into day.trades of the NSE trades this event caused, in NSE's order.
     const std::vector<std::size_t>& trades_of(std::size_t event_index) const;
     const OrderBook& book(SymbolId symbol) const;
+    OrderSlice slice(OrderId id) const;
     const OracleReport& report() const;
     OracleReport finish();
 

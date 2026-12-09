@@ -37,19 +37,29 @@ PY
 }
 
 run_mutant "bids sorted lowest-first"            "$HDR" "LevelMap bids_{PriceOrder{true}};" "LevelMap bids_{PriceOrder{false}};"
-run_mutant "trade at the aggressor's price"      "$SRC" "Trade{aggressor, resting->id, side, level_price, fill}" "Trade{aggressor, resting->id, side, is_market ? level_price : limit, fill}"
+run_mutant "trade at the aggressor's price"      "$SRC" "Trade{in.id, resting->id, in.side, level_price, fill}" "Trade{in.id, resting->id, in.side, in.is_market ? level_price : in.limit, fill}"
 run_mutant "equal price doesn't cross"           "$SRC" "limit >= resting_price : limit <= resting_price" "limit > resting_price : limit < resting_price"
 run_mutant "increase keeps priority"             "$SRC" "if (new_price == o.price && new_qty <= o.qty) {" "if (new_price == o.price) {"
 run_mutant "level total not updated on fill"     "$SRC" "            level.total_qty -= fill;" "            // level.total_qty -= fill;"
-run_mutant "modified order never re-matches"     "$SRC" "const Qty left = match(id, side, false, new_price, new_qty);" "const Qty left = new_qty;"
-run_mutant "new orders join the front of queue"  "$SRC" "    order->prev = level.tail;" "    order->prev = nullptr; order->next = level.head; if (level.head) level.head->prev = order.get(); else level.tail = order.get(); level.head = order.get(); ++level.count; level.total_qty += qty; index_.emplace(id, std::move(order)); return;"
+run_mutant "modified order never re-matches"     "$SRC" "    listener_.on_modified(id, new_price, new_qty, false);
+    match(in);" "    listener_.on_modified(id, new_price, new_qty, false);"
+run_mutant "new orders join the front of queue"  "$SRC" "    o.prev = level.tail;
+    o.next = nullptr;" "    o.prev = nullptr; o.next = level.head; if (level.head) level.head->prev = &o; else level.tail = &o; level.head = &o; ++level.count; level.total_qty += o.qty; return;"
 run_mutant "empty level left after cancel"       "$SRC" "        levels(o.side).erase(level_it);" "        (void)level_it;"
 run_mutant "IOC remainder rests"                 "$SRC" "        case OrderType::Ioc:
-            listener_.on_cancelled(o.id, left, CancelReason::IocRemainder);
+            listener_.on_cancelled(o.id, in.qty, CancelReason::IocRemainder);
             break;" "        case OrderType::Ioc:
-            rest(o.id, o.side, o.price, left);
+            rest(o.id, o.side, o.price, in.qty, 0, in.qty);
             break;"
 run_mutant "duplicate IDs accepted"              "$SRC" "    if (index_.contains(o.id)) {" "    if (false) {"
+# Disclosed quantity (docs/rules/disclosed-quantity.md)
+run_mutant "iceberg shows everything"            "$SRC" "const Qty available = level.count == 1 ? resting->qty : resting->shown;" "const Qty available = resting->qty;"
+run_mutant "iceberg alone still stops at slice"  "$SRC" "const Qty available = level.count == 1 ? resting->qty : resting->shown;" "const Qty available = resting->shown;"
+run_mutant "used-up slice keeps its place"       "$SRC" "                unlink(*resting);
+                link_back(*resting);" "                (void)0;"
+run_mutant "extra fill carries into next slice"  "$SRC" "resting->shown = iceberg::shown(resting->disclosed, resting->qty);" "resting->shown = iceberg::shown(std::max<Qty>(1, resting->disclosed - (fill - resting->shown)), resting->qty);"
+run_mutant "fills on the way in use no slice"    "$SRC" "in.slice = iceberg::slice_after_fill(in.disclosed, in.slice, fill);" "(void)fill;"
+run_mutant "modify always starts a full slice"   "$SRC" "const bool keeps_slice = o.shown < o.qty && new_is_iceberg && new_disclosed == o.disclosed;" "const bool keeps_slice = false;"
 
 restore
 cmake --build --preset release --target unit_tests >/dev/null 2>&1

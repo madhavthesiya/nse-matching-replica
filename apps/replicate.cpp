@@ -182,6 +182,7 @@ void print_matching(const replay::MatchingReport& r, double ms) {
     line("same fills, different book after", r.events_book_mismatch);
     line("self-trade preventions applied (known exception)", r.self_trade_events);
     line("  resting orders removed", r.self_trade_removed);
+    line("re-sync slices the engine refused (should be 0)", r.resync_bad_slices);
 
     std::printf("\n== Differences by class (events, NSE trades in them)\n");
     for (std::size_t c = 0; c < r.by_class.size(); ++c) {

@@ -34,6 +34,7 @@ struct Command {
     OrderId id = 0;     // for Cancel and Modify
     Price price = 0;    // for Modify
     Qty qty = 0;        // for Modify
+    Qty disclosed = 0;  // for Modify
 };
 
 std::string to_string(const Command& command);
@@ -48,7 +49,7 @@ void apply(Book& book, const Command& c) {
         book.cancel(c.id);
         break;
     case Command::Kind::Modify:
-        book.modify(c.id, c.price, c.qty);
+        book.modify(c.id, c.price, c.qty, c.disclosed);
         break;
     }
 }
@@ -66,6 +67,9 @@ struct GeneratorConfig {
     std::uint32_t cancel_weight = 15;
     std::uint32_t bad_weight = 2; // deliberately invalid commands
     std::uint32_t crossing_pct = 25; // share of limit/IOC orders priced to cross
+    // Share of limit orders with a disclosed quantity (icebergs). 0 draws no extra
+    // random numbers, so seeds from before icebergs give the same commands.
+    std::uint32_t iceberg_pct = 20;
     std::size_t target_book_size = 300;
 };
 
@@ -86,6 +90,7 @@ private:
         Side side;
         Price price;
         Qty qty;
+        Qty disclosed;
     };
 
     Command new_order(OrderType type);
@@ -94,6 +99,7 @@ private:
     Command bad_command();
     Price limit_price(Side side);
     Qty random_qty();
+    Qty random_disclosed(Qty qty);
     void walk_mid();
 
     Rng rng_;
