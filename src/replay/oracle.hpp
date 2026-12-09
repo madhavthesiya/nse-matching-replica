@@ -14,10 +14,12 @@
 //
 // The algorithm is described step by step in oracle.cpp.
 
+#include "matching/order_book.hpp"
 #include "nse/day.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -82,5 +84,36 @@ struct OracleReport {
 };
 
 OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy);
+
+// The same replay, one regular-market event at a time, so another replay (Mode M) can
+// compare against NSE's state after every event:
+//
+//   OracleReplay o(day, bhav);
+//   o.open();                                   // state at 09:15:00
+//   for (auto i : o.regular_events()) { ...; o.step(i); ... o.book(symbol) ... }
+//   OracleReport r = o.finish();
+//
+// `day` and `bhavcopy` must outlive the object.
+class OracleReplay {
+public:
+    OracleReplay(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy);
+    ~OracleReplay();
+    OracleReplay(const OracleReplay&) = delete;
+    OracleReplay& operator=(const OracleReplay&) = delete;
+
+    void open();
+    // Indexes into day.orders of the regular-market events to replay (final jiffy excluded).
+    const std::vector<std::size_t>& regular_events() const;
+    void step(std::size_t event_index);
+    // Indexes into day.trades of the NSE trades this event caused, in NSE's order.
+    const std::vector<std::size_t>& trades_of(std::size_t event_index) const;
+    const OrderBook& book(SymbolId symbol) const;
+    const OracleReport& report() const;
+    OracleReport finish();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace nse::replay

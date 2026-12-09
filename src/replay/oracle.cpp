@@ -91,6 +91,10 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t value) {
 
 class Oracle {
 public:
+    // Not copyable or movable: the books hold a reference to listener_.
+    Oracle(const Oracle&) = delete;
+    Oracle& operator=(const Oracle&) = delete;
+
     Oracle(const Day& day, const std::vector<BhavRow>& bhav) : day_(day) {
         const auto ticks = infer_tick_sizes(day);
         books_.reserve(day.instruments.size());
@@ -107,7 +111,8 @@ public:
         orders_.reserve(day.orders.size());
     }
 
-    OracleReport run() {
+    // Pre-open, auction, carry-over and trade attribution; ends at 09:15:00.
+    void open() {
         pre_open();
         carry_over();
         group_trades();
@@ -115,10 +120,46 @@ public:
             InFlight none;
             apply_trade(day_.trades[k], none);
         }
-        regular_market();
-        finish();
+        for (std::size_t i = 0; i < day_.orders.size(); ++i) {
+            const OrderEvent& e = day_.orders[i];
+            if (e.session != Session::Regular) {
+                continue;
+            }
+            if (e.time >= r_.window_end) {
+                ++r_.rm_events_final_jiffy;
+                continue;
+            }
+            regular_events_.push_back(i);
+        }
+    }
+
+    // One regular-market order event (an index into day.orders) and the trades it caused.
+    void step(std::size_t index) {
+        ++r_.rm_events;
+        regular_event(index);
+    }
+
+    OracleReport finish() {
+        finish_day();
         return r_;
     }
+
+    OracleReport run() {
+        open();
+        for (const std::size_t i : regular_events_) {
+            step(i);
+        }
+        return finish();
+    }
+
+    const std::vector<std::size_t>& regular_events() const { return regular_events_; }
+    const std::vector<std::size_t>& trades_of(std::size_t index) const {
+        static const std::vector<std::size_t> kEmpty;
+        const auto it = groups_.find(index);
+        return it == groups_.end() ? kEmpty : it->second;
+    }
+    const OrderBook& book(SymbolId s) const { return *books_[s]; }
+    const OracleReport& report() const { return r_; }
 
 private:
     // ------------------------------------------------------------------ helpers
@@ -639,22 +680,7 @@ private:
         }
     }
 
-    void regular_market() {
-        for (std::size_t i = 0; i < day_.orders.size(); ++i) {
-            const OrderEvent& e = day_.orders[i];
-            if (e.session != Session::Regular) {
-                continue;
-            }
-            if (e.time >= r_.window_end) {
-                ++r_.rm_events_final_jiffy;
-                continue;
-            }
-            ++r_.rm_events;
-            regular_event(i);
-        }
-    }
-
-    void finish() {
+    void finish_day() {
         for (const auto& [id, st] : orders_) {
             if (st.where != Where::Parked) {
                 continue;
@@ -682,6 +708,7 @@ private:
     std::vector<std::size_t> trades_at_open_;
     std::vector<OrderId> touched_;
     std::unordered_map<OrderId, Jiffies> cancel_time_; // regular-market cancel records
+    std::vector<std::size_t> regular_events_;          // replayed, in order (final jiffy excluded)
 };
 
 } // namespace
@@ -689,5 +716,25 @@ private:
 OracleReport run_oracle(const Day& day, const std::vector<BhavRow>& bhavcopy) {
     return Oracle(day, bhavcopy).run();
 }
+
+struct OracleReplay::Impl {
+    Impl(const Day& day, const std::vector<BhavRow>& bhavcopy) : oracle(day, bhavcopy) {}
+    Oracle oracle; // built in place: it must never move
+};
+
+OracleReplay::OracleReplay(const Day& day, const std::vector<BhavRow>& bhavcopy)
+    : impl_(std::make_unique<Impl>(day, bhavcopy)) {}
+OracleReplay::~OracleReplay() = default;
+void OracleReplay::open() { impl_->oracle.open(); }
+const std::vector<std::size_t>& OracleReplay::regular_events() const {
+    return impl_->oracle.regular_events();
+}
+void OracleReplay::step(std::size_t event_index) { impl_->oracle.step(event_index); }
+const std::vector<std::size_t>& OracleReplay::trades_of(std::size_t event_index) const {
+    return impl_->oracle.trades_of(event_index);
+}
+const OrderBook& OracleReplay::book(SymbolId symbol) const { return impl_->oracle.book(symbol); }
+const OracleReport& OracleReplay::report() const { return impl_->oracle.report(); }
+OracleReport OracleReplay::finish() { return impl_->oracle.finish(); }
 
 } // namespace nse::replay

@@ -1,6 +1,6 @@
 // replicate: replays the NSE sample day.
 //
-//   replicate --mode O|A [--data-dir DIR]     (default: $NSE_DATA_DIR, else ~/data/nse)
+//   replicate --mode O|A|M [--data-dir DIR]     (default: $NSE_DATA_DIR, else ~/data/nse)
 //
 // Mode O applies NSE's own trades to the order books and checks the result is
 // consistent (src/replay/oracle.hpp). Mode A computes the opening auction ourselves
@@ -10,6 +10,7 @@
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
 #include "replay/auction_replay.hpp"
+#include "replay/matching_replay.hpp"
 #include "replay/oracle.hpp"
 
 #include <chrono>
@@ -25,7 +26,7 @@ using namespace nse::data;
 namespace {
 
 int usage(const char* argv0) {
-    std::fprintf(stderr, "usage: %s --mode O|A [--data-dir DIR]\n", argv0);
+    std::fprintf(stderr, "usage: %s --mode O|A|M [--data-dir DIR]\n", argv0);
     return 2;
 }
 
@@ -150,6 +151,47 @@ void print_auction(const replay::AuctionReport& r, double ms) {
     }
 }
 
+double pct(std::size_t part, std::size_t whole) {
+    return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole);
+}
+
+void print_matching(const replay::MatchingReport& r, double ms) {
+    std::printf("Mode M (matching replay): our engine decides every regular-market trade\n");
+    std::printf("replay time: %.0f ms (includes the lockstep oracle)\n", ms);
+
+    std::printf("\n== Trades\n");
+    line("NSE trades in the window", r.nse_trades);
+    std::printf("  %-48s %zu (%.2f%%)\n", "matched before each instrument's first difference",
+                r.trades_matched_before_divergence, pct(r.trades_matched_before_divergence, r.nse_trades));
+    std::printf("  %-48s %zu (%.2f%%)\n", "matched with re-sync", r.trades_matched,
+                pct(r.trades_matched, r.nse_trades));
+    line("instruments with NSE trades", r.instruments_traded);
+    line("  never diverged", r.instruments_never_diverged);
+
+    std::printf("\n== Events\n");
+    line("order events replayed", r.events);
+    line("  with NSE trades", r.events_with_nse_trades);
+    line("  with our trades", r.events_with_our_trades);
+    std::printf("  %-48s %zu (%.3f%%)\n", "identical (fills and book after)", r.events_matched,
+                pct(r.events_matched, r.events));
+    line("different fills", r.events_fill_mismatch);
+    line("same fills, different book after", r.events_book_mismatch);
+    line("self-trade preventions applied (known exception)", r.self_trade_events);
+    line("  resting orders removed", r.self_trade_removed);
+
+    std::printf("\n== Differences by class (events, NSE trades in them)\n");
+    for (std::size_t c = 0; c < r.by_class.size(); ++c) {
+        std::printf("  %-48s %6zu %8zu\n", replay::to_string(static_cast<replay::MismatchClass>(c)),
+                    r.by_class[c], r.trades_by_class[c]);
+    }
+    std::printf("\n== Examples\n");
+    for (const std::string& x : r.examples) {
+        std::printf("  %s\n", x.c_str());
+    }
+    std::printf("\nlockstep oracle S2: %s (%zu failures)\n", r.oracle.s2_failures() == 0 ? "PASS" : "FAIL",
+                r.oracle.s2_failures());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -165,7 +207,7 @@ int main(int argc, char** argv) {
             return usage(argv[0]);
         }
     }
-    if (mode != "O" && mode != "A") {
+    if (mode != "O" && mode != "A" && mode != "M") {
         return usage(argv[0]);
     }
 
@@ -174,6 +216,12 @@ int main(int argc, char** argv) {
         const Day day = load_day(files.orders, files.trades);
         const auto bhav = load_bhavcopy(files.bhavcopy);
         const auto t0 = std::chrono::steady_clock::now();
+        if (mode == "M") {
+            const replay::MatchingReport report = replay::run_matching(day, bhav);
+            const auto t1 = std::chrono::steady_clock::now();
+            print_matching(report, std::chrono::duration<double, std::milli>(t1 - t0).count());
+            return report.oracle.s2_failures() == 0 ? 0 : 1;
+        }
         if (mode == "A") {
             const replay::AuctionReport report = replay::run_auction(day, bhav);
             const auto t1 = std::chrono::steady_clock::now();
