@@ -9,7 +9,7 @@ ver()   { command -v "$1" >/dev/null && "$1" --version 2>/dev/null | head -1 | c
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sha="$(git -C "$repo_root" rev-parse --short=12 HEAD 2>/dev/null || echo "none")"
 dirty="false"
-if [[ "$sha" != "none" ]] && [[ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]]; then dirty="true"; fi
+if [[ "$sha" != "none" ]] && [[ -n "$(git -C "$repo_root" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then dirty="true"; fi
 wsl="false"; grep -qi microsoft /proc/version && wsl="true"
 tsc="$(grep -o -w -E 'constant_tsc|nonstop_tsc' /proc/cpuinfo | sort -u | clean)"
 . /etc/os-release
