@@ -1,11 +1,12 @@
 # replicate --mode O output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
-# Engine commit: b3823974a8bf
+# Engine commit: 7d9d6add6c27
+# Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-09T14:57:01Z",
-  "git_sha": "b3823974a8bf",
+  "timestamp_utc": "2026-12-09T18:15:57Z",
+  "git_sha": "7d9d6add6c27",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
@@ -20,7 +21,7 @@
 }
 
 Mode O (oracle replay): NSE's own trades applied to our books
-replay time: 359 ms
+replay time: 793 ms
 window end (last regular-market jiffy, dropped): 09:15:12.026
 
 == Pre-open and auction
@@ -50,12 +51,16 @@ window end (last regular-market jiffy, dropped): 09:15:12.026
   self-trade preventions (resting side cancelled)  7
     resting orders cancelled                       11
     largest arrival-to-cancel delay                3 jiffies (0.05 ms)
+  fills of resting icebergs (showing less than all) 2270
+    bigger than the slice, others waiting          0
+    bigger than the slice, alone at its price      255
+    shown slice used up, next slice shown          1318
   stop-loss orders parked                          1806
     triggered (repeated entry record)              180
     traded with no trigger record                  0
   orders parked at the end                         1639
   resting orders at the end                        161460
-  book hash at the end                             8e74271bf3fbbf32
+  book hash at the end                             19c75bc56274de0a
 
 == S2 checks (each must be 0)
   events for an order that isn't live              0
