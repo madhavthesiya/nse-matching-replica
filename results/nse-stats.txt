@@ -1,0 +1,82 @@
+# nse_stats output (derived counts only; no raw NSE records)
+# Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
+
+## Machine
+{
+  "timestamp_utc": "2026-12-09T14:31:27Z",
+  "git_sha": "1ace3f54909a",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835312,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+
+== Files
+order lines: 300000 (2826 NSE test-symbol lines skipped)
+trade lines: 300000 (1386 NSE test-symbol lines skipped)
+parse + load time: 187 ms (text files, both together)
+bhavcopy rows: 2709
+instruments (symbol + series): 607; BE 36 EQ 352 GS 20 SG 12 SM 45 ST 8 TB 84 (series with < 5 instruments not listed)
+
+== Sessions
+pre-open (PO) orders: 157376 events (entries 93.6%, modifies 4.3%, cancels 2.1%), 09:00:00.019 - 09:07:42.949
+pre-open (PO) trades: 15086, 09:07:42.253 - 09:07:42.484
+regular (RM) orders: 139798 events (entries 45.9%, modifies 43.7%, cancels 10.4%), 09:15:00.019 - 09:15:12.026
+regular (RM) trades: 283528, 09:15:00.019 - 09:20:48.729
+Note: the order file stops at 09:15:12.026 (it is cut at a fixed record count); the trade
+file continues later. Only trades up to that time can be replicated.
+
+== Order numbers and lifecycles
+distinct orders: 211295; numbers 1000000000008335 .. 1000000000229365; span / count = 1.046 (1.0 = no gaps)
+orders whose first event is not an entry: 0
+orders whose side or instrument changes: 0
+pre-open orders modified or cancelled in the regular market: 1223
+
+== Regular-market trades inside the order window
+trades: 15313; both orders present in the order file: 15313 (100.00%)
+trades involving an order entered in pre-open: 5249
+
+== Modify quantity: new total, or new remaining?
+orders filled both before and after their last modify (and not cancelled): 432
+  later fills exactly use up 'modify qty - earlier fills' (TOTAL):   0
+  later fills exactly use up 'modify qty'               (REMAINING): 422
+  fit both: 0; still resting at file end, consistent with REMAINING: 10; contradict REMAINING: 0
+
+== Disclosed quantity (DQ)
+PO entry  DQ = 0              147271
+PO modify DQ = 0                6772
+RM entry  0 < DQ < qty         19796
+RM entry  DQ = 0               31947
+RM entry  DQ = qty             12461
+RM modify 0 < DQ < qty          7094
+RM modify DQ = 0               10957
+RM modify DQ = qty             43010
+RM entries with 0 < DQ < qty: 19796; of these, with a single fill larger than DQ: 753
+
+== Tick size per instrument (inferred: gcd of every order and trade price)
+every price a multiple of 5 paise: 516 instruments; some price not: 91 (so the tick must be 1 paisa); no prices: 0
+instruments needing a 1-paisa tick, by series: EQ 21/352 GS 5/20 IV 1/1 N0 1/2 N1 1/3 N2 1/3 N3 2/4 N4 1/3 N6 1/2 N9 1/2 NA 1/2 NB 1/2 ND 1/2 NE 1/2 NG 1/1 RR 1/1 SG 1/12 TB 49/84
+
+== Pre-open session and the opening auction
+instruments with pre-open orders: 422; last pre-open order per instrument: 09:00:15.296 - 09:07:42.949
+instruments with auction trades: 344; auction trade times 09:07:42.254 - 09:07:42.484; instruments with more than one auction price: 0
+
+== Auction price vs the bhavcopy's official OPEN
+equal: 344; different: 0; instrument not in bhavcopy: 0
+
+== Market orders in the regular market: what happens to the unfilled part?
+market entries: 2718; later modified: 1 (0 of them after a partial fill); later cancelled: 5
+A later modify or cancel shows the unfilled part stayed in the book (6 orders).
+For the rest, order events alone don't say; Mode O replay (10.2) will.
+pre-open market orders: 6231; later modified or cancelled in the regular market: 10 (unfilled auction market orders carry over into continuous trading)
+
+== Burst: regular-market order events per millisecond
+events: 139798 over 12007 ms (average 11.6 per ms); busiest 1 ms window: 66 events; busiest 1 s window: 16041 events
