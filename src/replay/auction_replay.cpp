@@ -73,6 +73,19 @@ public:
             compare_instrument(s, books[s], ours[s], our_price[s]);
         }
         rerun_oracle(ours, our_price);
+        r_.instruments.resize(books.size());
+        for (SymbolId s = 0; s < books.size(); ++s) {
+            InstrumentAuction& a = r_.instruments[s];
+            a.price = our_price[s];
+            a.fills = ours[s].size();
+            for (const auction::Fill& f : ours[s]) {
+                a.volume += f.qty;
+                for (const std::uint64_t v : {f.buy, f.sell, static_cast<std::uint64_t>(our_price[s]),
+                                              static_cast<std::uint64_t>(f.qty)}) {
+                    a.fills_hash = fnv_mix(a.fills_hash, v);
+                }
+            }
+        }
         return r_;
     }
 

@@ -81,6 +81,8 @@ struct OracleReport {
     // --- end state ------------------------------------------------------------
     std::size_t resting_orders_at_open = 0; // 09:15:00, after carry-over
     std::uint64_t book_hash_at_open = 0;    // FNV-1a over every book's snapshot at 09:15
+    std::vector<std::uint64_t> book_hash_at_open_by_instrument; // the same, one book at a time
+    std::vector<std::size_t> resting_at_open_by_instrument;
     std::size_t resting_orders_at_end = 0;
     std::uint64_t book_hash_at_end = 0;
     std::size_t parked_at_end = 0;

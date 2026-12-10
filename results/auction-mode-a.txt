@@ -1,16 +1,16 @@
 # replicate --mode A output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public CM sample (10 Apr 2024) + bhavcopy, sha256-verified by scripts/fetch_data.sh
-# Engine commit: da720140b867
+# Engine commit: 157886685db1
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-09T20:33:22Z",
-  "git_sha": "da720140b867",
+  "timestamp_utc": "2026-12-10T05:45:17Z",
+  "git_sha": "157886685db1",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
-  "mem_total_kb": 7835312,
+  "mem_total_kb": 7835320,
   "tsc_flags": "constant_tsc nonstop_tsc",
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
@@ -21,7 +21,7 @@
 }
 
 Mode A (auction replay): our opening auction vs NSE's
-replay time: 1903 ms (includes two oracle runs)
+replay time: 1706 ms (includes two oracle runs)
 
 == Equilibrium price (S3)
   instruments with pre-open orders                 422

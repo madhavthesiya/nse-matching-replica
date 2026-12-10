@@ -83,12 +83,12 @@ Produced by `apps/nse_stats`. The full output is in
 
 ## Open questions: answers
 
-1. **Disclosed quantity: partly open.**
+1. **Disclosed quantity: settled** in [rules/disclosed-quantity.md](rules/disclosed-quantity.md). What was measured first:
    - Pre-open orders never use it (DQ = 0 always).
    - Regular-market entries: 31,947 have DQ = 0, 12,461 have DQ = qty, and 19,796 have 0 < DQ < qty.
    - Of those 19,796, **753** have a single fill larger than DQ. So "DQ < qty" can't simply mean "only DQ is visible and matchable at once".
    - Modify records more often set DQ = qty (43,010).
-   - Settled in Stage 2 (10.4) with a rule switch, compared against NSE's trades.
+   - The 753 are orders alone at their price: only then may a fill exceed the shown slice.
 2. **Modify quantity: new *remaining* quantity.** 422 orders fit it exactly and 0 fit "total". See [rules/modify-quantity.md](rules/modify-quantity.md).
 3. **Order numbers: dense.** 211,295 distinct orders numbered 1000000000008335 – 1000000000229365, so span ÷ count = 1.046. A direct array index (number − base) is viable for Stage 3. Every order's first event is an entry, and no order ever changes side or instrument.
 4. **Pre-open close.** The last pre-open order per instrument falls between 09:00:15 and 09:07:42.949. All auction trades happen in a 0.23 s window starting 09:07:42.254, consistent with NSE's random close in the last minute of order entry. Per-instrument close times feed the auction (10.3).
@@ -97,7 +97,7 @@ Produced by `apps/nse_stats`. The full output is in
 
 - **Tick size differs by instrument.** 91 instruments have prices that aren't multiples of 5 paise, so their tick is 1 paisa (treasury bills, G-secs, ETFs, InvITs/REITs). See [rules/tick-size.md](rules/tick-size.md).
 - **Pre-open market orders carry over.** 10 of 6,231 pre-open market orders are modified or cancelled after 09:15, so unfilled auction market orders enter continuous trading.
-- **Regular-market market orders:** 6 of 2,718 are modified or cancelled later, so their unfilled part stayed in the book. In Mode O, 24 regular-market market orders leave a remainder after their fills. 7 of those are referenced again later; the other 17 have no later record before the cut. Whether NSE keeps or drops such a remainder is still open; Mode M settles it with a rule switch.
+- **Regular-market market orders:** 6 of 2,718 are modified or cancelled later, so their unfilled part stayed in the book. In Mode O, 24 regular-market market orders leave a remainder after their fills. Settled in [rules/market-price-protection.md](rules/market-price-protection.md): a market order trades only within 3% of the last price, and its remainder rests if the other side is empty (21), and is otherwise cancelled (3).
 - **Opening auction reproduced exactly.** Our price = NSE's for 344 of 344 instruments. With market orders allocated *last*, all 344 fill lists match NSE's fill by fill. See [rules/auction-allocation.md](rules/auction-allocation.md).
 - **Stop-loss trigger = repeated entry record.** 180 of 180 repeated entries are identical SL records. See [rules/stop-loss-trigger.md](rules/stop-loss-trigger.md).
 - **Self-trade prevention.** 7 times an order met resting orders that NSE cancelled within 3 jiffies, with no trade. See [rules/self-trade-prevention.md](rules/self-trade-prevention.md).

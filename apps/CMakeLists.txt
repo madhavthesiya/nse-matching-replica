@@ -6,3 +6,6 @@ target_link_libraries(nse_stats PRIVATE nse_data nse_warnings)
 
 add_executable(replicate replicate.cpp)
 target_link_libraries(replicate PRIVATE nse_replay nse_warnings)
+
+add_executable(replay_bench replay_bench.cpp)
+target_link_libraries(replay_bench PRIVATE nse_replay nse_warnings)

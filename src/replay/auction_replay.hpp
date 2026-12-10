@@ -9,6 +9,7 @@
 // book is compared with Mode O's.
 
 #include "nse/day.hpp"
+#include "replay/fnv.hpp"
 #include "replay/oracle.hpp"
 
 #include <cstddef>
@@ -17,6 +18,15 @@
 #include <vector>
 
 namespace nse::replay {
+
+// Our auction result for one instrument. The hash covers our fills in allocation order,
+// as (buy, sell, price, quantity).
+struct InstrumentAuction {
+    Price price = 0; // 0: no price found (or NSE had no auction)
+    Qty volume = 0;
+    std::size_t fills = 0;
+    std::uint64_t fills_hash = kFnvOffset;
+};
 
 struct AuctionReport {
     std::size_t instruments_with_orders = 0; // had pre-open orders before their auction
@@ -59,6 +69,7 @@ struct AuctionReport {
     bool book_at_open_identical = false;
 
     std::vector<std::string> problems; // first few mismatches, described
+    std::vector<InstrumentAuction> instruments; // indexed by SymbolId
 
     std::size_t s3_failures() const { return price_mismatch + nse_only + ours_only; }
     std::size_t s4_failures() const { return order_qty_mismatch; }
