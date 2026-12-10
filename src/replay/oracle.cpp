@@ -1,5 +1,7 @@
 #include "replay/oracle.hpp"
 
+#include "replay/fnv.hpp"
+
 #include "matching/event_recorder.hpp"
 #include "matching/order_book.hpp"
 #include "nse/parse.hpp"
@@ -84,13 +86,7 @@ struct InFlight {
     Qty slice = 0; // iceberg: the slice it would show if it rested now (0 = not an iceberg)
 };
 
-std::uint64_t mix(std::uint64_t h, std::uint64_t value) {
-    for (int i = 0; i < 8; ++i) {
-        h ^= (value >> (8 * i)) & 0xFF;
-        h *= 1'099'511'628'211ULL; // FNV-1a 64-bit prime
-    }
-    return h;
-}
+std::uint64_t mix(std::uint64_t h, std::uint64_t value) { return fnv_mix(h, value); }
 
 class Oracle {
 public:
@@ -192,7 +188,7 @@ private:
     }
 
     std::uint64_t hash_books(std::size_t& resting) const {
-        std::uint64_t h = 14'695'981'039'346'656'037ULL; // FNV-1a offset basis
+        std::uint64_t h = kFnvOffset;
         resting = 0;
         for (std::size_t s = 0; s < books_.size(); ++s) {
             for (const RestingOrder& o : books_[s]->snapshot()) {
@@ -424,6 +420,18 @@ private:
             }
         }
         r_.book_hash_at_open = hash_books(r_.resting_orders_at_open);
+        for (std::size_t s = 0; s < books_.size(); ++s) {
+            std::uint64_t h = kFnvOffset;
+            const std::vector<RestingOrder> book = books_[s]->snapshot();
+            for (const RestingOrder& o : book) {
+                for (const std::uint64_t v : {static_cast<std::uint64_t>(o.side), static_cast<std::uint64_t>(o.price),
+                                              o.id, static_cast<std::uint64_t>(o.qty)}) {
+                    h = fnv_mix(h, v);
+                }
+            }
+            r_.book_hash_at_open_by_instrument.push_back(h);
+            r_.resting_at_open_by_instrument.push_back(book.size());
+        }
     }
 
     // ---------------------------------------------------------- regular market

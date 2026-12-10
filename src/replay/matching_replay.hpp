@@ -11,6 +11,8 @@
 // and trades matched with re-sync.
 
 #include "nse/day.hpp"
+#include "matching/api.hpp"
+#include "replay/fnv.hpp"
 #include "replay/oracle.hpp"
 
 #include <array>
@@ -36,6 +38,27 @@ enum class MismatchClass : std::uint8_t {
 };
 const char* to_string(MismatchClass c);
 
+// The kind of orders an NSE trade involves. S5 asks for 100% on plain trades, and for
+// trades with icebergs or stop-loss orders to be reported separately.
+enum class TradeKind : std::uint8_t {
+    Plain,    // only plain limit, market and IOC orders
+    Iceberg,  // either side shows less than its full quantity (first, if both apply)
+    StopLoss, // either side is a stop-loss order
+    Count
+};
+const char* to_string(TradeKind k);
+
+// One instrument's result. The hash covers every fill our engine made, in order, as
+// (buy, sell, price, quantity): with re-sync, a later difference cannot change it.
+struct InstrumentResult {
+    std::size_t nse_trades = 0;
+    std::size_t trades_matched = 0;                   // with re-sync
+    std::size_t trades_matched_before_divergence = 0;
+    std::size_t differences = 0;                      // events whose result differed
+    std::size_t our_trades = 0;
+    std::uint64_t our_trades_hash = kFnvOffset;
+};
+
 struct MatchingReport {
     std::size_t events = 0;
     std::size_t events_with_nse_trades = 0;
@@ -49,16 +72,39 @@ struct MatchingReport {
     std::size_t trades_matched_before_divergence = 0; // per instrument, until its first difference
     std::size_t instruments_traded = 0;               // instruments with NSE trades in the window
     std::size_t instruments_never_diverged = 0;       // of those
+    Qty nse_qty = 0;
+    Qty qty_matched = 0;
+    Qty qty_matched_before_divergence = 0;
+
+    static constexpr std::size_t kKinds = static_cast<std::size_t>(TradeKind::Count);
+    std::array<std::size_t, kKinds> nse_trades_by_kind{};
+    std::array<std::size_t, kKinds> trades_matched_by_kind{};
+    std::array<std::size_t, kKinds> trades_matched_before_divergence_by_kind{};
 
     std::array<std::size_t, static_cast<std::size_t>(MismatchClass::Count)> by_class{};
     std::array<std::size_t, static_cast<std::size_t>(MismatchClass::Count)> trades_by_class{};
+    std::array<Qty, static_cast<std::size_t>(MismatchClass::Count)> qty_by_class{};
+    std::array<std::vector<SymbolId>, static_cast<std::size_t>(MismatchClass::Count)>
+        instruments_by_class; // each instrument once, in order of first difference
     std::vector<std::string> examples; // the first few differences of each class, described
+    struct Difference {
+        MismatchClass cls = MismatchClass::Other;
+        std::string what; // time, instrument, event, then our fills and NSE's
+    };
+    std::vector<Difference> differences; // every one, in replay order
 
     std::size_t self_trade_events = 0;  // incoming orders that passed a same-client order
     std::size_t self_trade_removed = 0; // resting orders removed that way
     std::size_t market_orders_protected = 0; // market orders sent with a price-protection limit
     std::size_t market_remainders_rested = 0; // market day remainders left resting (no counter orders)
     std::size_t resync_bad_slices = 0;  // oracle slices the engine refused on re-sync (should be 0)
+
+    // Engine-bug signals (S6): each must be 0.
+    std::size_t engine_rejections = 0;  // commands built from NSE's events that our engine refused
+    std::size_t invariant_failures = 0; // engine books failing their invariant check (after
+                                        // every difference, and every book at the end)
+
+    std::vector<InstrumentResult> instruments; // indexed by SymbolId
 
     OracleReport oracle; // the lockstep oracle's own report (must still pass S2)
 };
@@ -77,7 +123,34 @@ struct MatchingRules {
     Price market_protection_min = 50;
 };
 
+// One call Mode M made into an engine book, in order: replaying the log on fresh books
+// repeats exactly the engine's work, without the NSE adapter and the comparisons. The
+// speed baseline (apps/replay_bench) times that.
+struct EngineCommand {
+    enum class Op : std::uint8_t {
+        ResetBook,     // a new, empty book for `symbol` (start, and every re-sync)
+        InsertResting, // id, side, price, qty, disclosed, shown
+        Add,           // order
+        Modify,        // id, price, qty, disclosed
+        Cancel,        // id
+        RemoveResting, // id (self-trade prevention)
+        EndEvent,      // one NSE order event is done
+    };
+    Op op = Op::EndEvent;
+    SymbolId symbol = 0;
+    NewOrder order{};
+    OrderId id = 0;
+    Side side = Side::Buy;
+    Price price = 0;
+    Qty qty = 0;
+    Qty disclosed = 0;
+    Qty shown = 0;
+};
+
 MatchingReport run_matching(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,
-                            const MatchingRules& rules = {});
+                            const MatchingRules& rules = {}, std::vector<EngineCommand>* engine_log = nullptr);
+
+// The tick size of each instrument's book (as Mode M builds them), for replaying a log.
+std::vector<Price> engine_tick_sizes(const data::Day& day);
 
 } // namespace nse::replay

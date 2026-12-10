@@ -1,10 +1,15 @@
 // replicate: replays the NSE sample day.
 //
 //   replicate --mode O|A|M [--data-dir DIR] [--without RULE]...
+//   replicate --report DIR [--machine FILE] [--data-dir DIR]
 //
 // DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
 // inferred rules, to show what it is worth: self-trade, market-protection or
 // market-protection-min (the minimum absolute band only).
+//
+// --report runs all three modes and writes DIR/replication.json (every difference
+// classified, plan section 10.5) and the golden files in DIR/golden/. FILE, if given,
+// is scripts/machine_info.sh output, embedded in the JSON.
 //
 // Mode O applies NSE's own trades to the order books and checks the result is
 // consistent (src/replay/oracle.hpp). Mode A computes the opening auction ourselves
@@ -16,11 +21,14 @@
 #include "replay/auction_replay.hpp"
 #include "replay/matching_replay.hpp"
 #include "replay/oracle.hpp"
+#include "replay/report.hpp"
 
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -32,8 +40,9 @@ namespace {
 int usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s --mode O|A|M [--data-dir DIR] [--without RULE]...\n"
+                 "       %s --report DIR [--machine FILE] [--data-dir DIR]\n"
                  "  RULE (Mode M): self-trade, market-protection, market-protection-min\n",
-                 argv0);
+                 argv0, argv0);
     return 2;
 }
 
@@ -217,11 +226,53 @@ void print_matching(const replay::MatchingReport& r, const replay::MatchingRules
                 r.oracle.s2_failures());
 }
 
+// Runs Modes O, A and M and writes the report and golden files. Exit status as for the
+// modes: 0 only when S2, S3, S4 and S6 pass.
+int write_report(const Day& day, const std::vector<BhavRow>& bhav, const replay::MatchingRules& rules,
+                 const fs::path& dir, const fs::path& machine_file) {
+    std::string machine;
+    if (!machine_file.empty()) {
+        std::ifstream in(machine_file);
+        if (!in) {
+            throw std::runtime_error("cannot read " + machine_file.string());
+        }
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        machine = ss.str();
+        while (!machine.empty() && (machine.back() == '\n' || machine.back() == ' ')) {
+            machine.pop_back();
+        }
+    }
+    const replay::OracleReport o = replay::run_oracle(day, bhav);
+    const replay::AuctionReport a = replay::run_auction(day, bhav);
+    const replay::MatchingReport m = replay::run_matching(day, bhav, rules);
+    const replay::ReplicationRun run{day, o, a, m, rules};
+
+    fs::create_directories(dir);
+    std::ofstream json(dir / "replication.json");
+    json << replay::replication_json(run, machine);
+    if (!json) {
+        throw std::runtime_error("cannot write " + (dir / "replication.json").string());
+    }
+    replay::write_golden(run, dir / "golden");
+
+    const std::size_t bugs = m.engine_rejections + m.invariant_failures + m.resync_bad_slices;
+    std::printf("wrote %s and %s\n", (dir / "replication.json").c_str(), (dir / "golden").c_str());
+    std::printf("S2 %s  S3 %s  S4 %s  S6 %s (engine bugs %zu)  Mode M: %zu of %zu trades before divergence\n",
+                o.s2_failures() == 0 ? "PASS" : "FAIL", a.s3_failures() == 0 ? "PASS" : "FAIL",
+                a.s4_failures() == 0 ? "PASS" : "FAIL", bugs == 0 ? "PASS" : "FAIL", bugs,
+                m.trades_matched_before_divergence, m.nse_trades);
+    const bool pass = o.s2_failures() == 0 && a.s3_failures() == 0 && a.s4_failures() == 0 && bugs == 0;
+    return pass ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     fs::path data_dir = default_data_dir();
     std::string mode;
+    fs::path report_dir;
+    fs::path machine_file;
     replay::MatchingRules rules;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -229,6 +280,10 @@ int main(int argc, char** argv) {
             data_dir = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
             mode = argv[++i];
+        } else if (arg == "--report" && i + 1 < argc) {
+            report_dir = argv[++i];
+        } else if (arg == "--machine" && i + 1 < argc) {
+            machine_file = argv[++i];
         } else if (arg == "--without" && i + 1 < argc) {
             const std::string rule = argv[++i];
             if (rule == "self-trade") {
@@ -244,7 +299,7 @@ int main(int argc, char** argv) {
             return usage(argv[0]);
         }
     }
-    if (mode != "O" && mode != "A" && mode != "M") {
+    if (report_dir.empty() ? mode != "O" && mode != "A" && mode != "M" : !mode.empty()) {
         return usage(argv[0]);
     }
 
@@ -253,6 +308,9 @@ int main(int argc, char** argv) {
         const Day day = load_day(files.orders, files.trades);
         const auto bhav = load_bhavcopy(files.bhavcopy);
         const auto t0 = std::chrono::steady_clock::now();
+        if (!report_dir.empty()) {
+            return write_report(day, bhav, rules, report_dir, machine_file);
+        }
         if (mode == "M") {
             const replay::MatchingReport report = replay::run_matching(day, bhav, rules);
             const auto t1 = std::chrono::steady_clock::now();

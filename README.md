@@ -6,7 +6,7 @@ Given NSE's raw log of every order event at the market open on 10 April 2024, ca
 engine written from scratch produce the same trades NSE actually made, and the same opening
 prices?
 
-> **Status:** Stage 1 (matching engine core) complete. NSE replication (Stage 2) is next.
+> **Status:** Stages 1 (matching engine) and 2 (replicating NSE) complete. Stage 3 (speed) is next.
 > Every number in this README comes from a committed file in `results/`.
 
 ## What this project does
@@ -53,6 +53,49 @@ and the design choices in [docs/decisions/0002-engine-interface.md](docs/decisio
 - All 10 planted bugs were caught by the test suite.
 - Speed numbers are intentionally not published yet. The Stage 1 benchmarks are a baseline, re-run in the same session as the Stage 3 optimisations so that before and after are measured under identical conditions.
 
+## Stage 2: replicating NSE
+
+Every order event of NSE's sample is replayed through the engine in three modes:
+
+| Mode | What it does | Checks |
+| --- | --- | --- |
+| **O** (oracle) | Applies NSE's *own* trades to our books | No unknown order, no overfill, no crossed book (S2) |
+| **A** (auction) | Computes the opening auction ourselves and compares it with NSE's | Price (S3), every order's fill (S4), the 09:15 book |
+| **M** (matching) | Our engine decides every trade after 09:15, compared with NSE's trade by trade | S5, with every difference classified (S6) |
+
+**Results** ([REPLICATION_JSON](results/REPLICATION_JSON); readable copies in
+[results/](results/)):
+
+| | |
+| --- | --- |
+| Auction price | **344 of 344** instruments; equal to the bhavcopy open for 344 of 344 |
+| Auction fills | **15,600 of 15,600** orders filled exactly as NSE did; all 344 fill lists identical, fill by fill |
+| 09:15 book built from *our* auction | identical to NSE's |
+| Continuous trading, matched before each instrument's first difference | **15,091 of 15,313 trades (98.55%)** |
+| ...with re-sync after a difference | 15,296 (99.89%) |
+| Instruments that never diverge | 287 of 288 |
+| Differences | **1** order event of 139,797, classified: self-trade prevention cancelling the incoming order (inferred; needs client IDs to predict) |
+| Engine bugs / unexplained differences | **0 / 0** |
+| Independent Python implementation ([tools/python_check](tools/python_check)) | agrees with NSE and with the engine for **430 of 430** instruments ([results/python-check.txt](results/python-check.txt)) |
+
+S5 asks for 100% on trades involving only plain limit, market and IOC orders: 12,081 of 12,089
+match. The 8 others are in the one classified event, along with 9 iceberg trades.
+
+**NSE rules found from the data.** NSE publishes the matching principles, not these details.
+Each rule has a note in [docs/rules/](docs/rules) with its evidence, and a switch to turn it
+off (`replicate --mode M --without RULE`):
+- [auction allocation](docs/rules/auction-allocation.md): market orders are filled **last**. The other two candidates get hundreds of orders wrong.
+- [disclosed quantity (icebergs)](docs/rules/disclosed-quantity.md): how slices are used up and re-queued. 0 of 2,270 NSE fills break it.
+- [market price protection](docs/rules/market-price-protection.md): ±3% of the last price; the minimum band is bounded to 35–185 paise.
+- [self-trade prevention](docs/rules/self-trade-prevention.md): NSE cancels the resting order (and, once, the incoming one).
+- [stop-loss triggers](docs/rules/stop-loss-trigger.md), [modify quantity](docs/rules/modify-quantity.md), [tick sizes](docs/rules/tick-size.md), [trade timestamps](docs/rules/trade-timestamps.md).
+
+```bash
+./scripts/replicate.sh       # regenerates everything in results/ from the downloaded data
+./scripts/golden_check.sh    # replays and compares with tests/golden/ (used by every Stage 3 change)
+./build/release/apps/replicate --mode M --without self-trade   # what one rule is worth
+```
+
 ## Data
 
 The input is NSE's free public sample of historical order and trade data, covering the first
@@ -85,9 +128,11 @@ cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset
 ## Repository layout
 
 ```
-src/        core/ matching/ nse/ replay/ compare/ util/   (added as they are written)
-tests/      unit/ diff/ golden/ fuzz/ replication/
-scripts/    fetch_data.sh, machine_info.sh
+src/        core/ matching/ auction/ nse/ replay/ testkit/
+apps/       replicate, replay_bench, diff_fuzz, nse_stats
+tests/      unit/, golden/ (derived hashes of every result)
+tools/      python_check/ (independent Python replication)
+scripts/    fetch_data.sh, replicate.sh, golden_check.sh, bench_baseline.sh, mutation_check.sh, machine_info.sh
 results/    replication and benchmark output, each with machine info
 docs/       data-format.md, matching-rules.md, rules/ (inferred NSE rules), decisions/
 ```

@@ -29,6 +29,16 @@ const char* to_string(MismatchClass c) {
     return "?";
 }
 
+const char* to_string(TradeKind k) {
+    switch (k) {
+    case TradeKind::Plain: return "plain limit, market and IOC orders only";
+    case TradeKind::Iceberg: return "involves an iceberg";
+    case TradeKind::StopLoss: return "involves a stop-loss order";
+    case TradeKind::Count: break;
+    }
+    return "?";
+}
+
 namespace {
 
 constexpr std::size_t kExamplesPerClass = 3;
@@ -98,11 +108,15 @@ const char* kind(const OrderEvent& e) {
 
 class MatchingReplay {
 public:
-    MatchingReplay(const Day& day, const std::vector<BhavRow>& bhav, const MatchingRules& rules)
-        : day_(day), rules_(rules), oracle_(day, bhav), ticks_(infer_tick_sizes(day)) {
+    MatchingReplay(const Day& day, const std::vector<BhavRow>& bhav, const MatchingRules& rules,
+                   std::vector<EngineCommand>* log)
+        : day_(day), rules_(rules), oracle_(day, bhav), ticks_(infer_tick_sizes(day)), log_(log) {
         for (const OrderEvent& o : day.orders) {
             if (o.disclosed > 0 && o.disclosed < o.qty) {
                 iceberg_.insert(o.order_id);
+            }
+            if (o.stop_loss) {
+                stop_loss_.insert(o.order_id);
             }
             if (o.session == Session::Regular && o.activity == Activity::Cancel) {
                 cancel_time_.emplace(o.order_id, o.time);
@@ -135,11 +149,13 @@ public:
         }
         diverged_.assign(n, false);
         traded_.assign(n, false);
+        r_.instruments.assign(n, InstrumentResult{});
         for (const std::size_t i : oracle_.regular_events()) {
             event(i);
         }
         r_.oracle = oracle_.finish();
         for (SymbolId s = 0; s < n; ++s) {
+            r_.invariant_failures += !books_[s]->check_invariants();
             if (traded_[s]) {
                 ++r_.instruments_traded;
                 r_.instruments_never_diverged += !diverged_[s];
@@ -153,12 +169,18 @@ private:
     // order and iceberg slices included.
     void resync(SymbolId s) {
         books_[s] = std::make_unique<OrderBook>(recorder_, ticks_[s]);
+        log({.op = EngineCommand::Op::ResetBook, .symbol = s});
         for (const RestingOrder& o : nse_book(s)) {
             const OrderSlice slice = oracle_.slice(o.id);
             if (books_[s]->insert_resting(o.id, o.side, o.price, o.qty, slice.disclosed, slice.shown) ==
                 OrderBook::OracleResult::BadSlice) {
                 ++r_.resync_bad_slices; // should not happen: the oracle keeps 0 < shown <= qty
                 books_[s]->insert_resting(o.id, o.side, o.price, o.qty);
+                log({.op = EngineCommand::Op::InsertResting, .symbol = s, .id = o.id, .side = o.side,
+                     .price = o.price, .qty = o.qty});
+            } else {
+                log({.op = EngineCommand::Op::InsertResting, .symbol = s, .id = o.id, .side = o.side,
+                     .price = o.price, .qty = o.qty, .disclosed = slice.disclosed, .shown = slice.shown});
             }
         }
     }
@@ -228,6 +250,7 @@ private:
         }
         for (const OrderId r : removed) {
             book.remove_resting(r);
+            log({.op = EngineCommand::Op::RemoveResting, .symbol = current_symbol_, .id = r});
             self_trade_pending_.insert(r);
             ++r_.self_trade_removed;
         }
@@ -274,6 +297,8 @@ private:
         const auto best = side == Side::Buy ? book.best_bid() : book.best_ask();
         const Price at = best ? *best : last_traded_price(current_symbol_, now_);
         book.insert_resting(id, side, at, qty, disclosed);
+        log({.op = EngineCommand::Op::InsertResting, .symbol = current_symbol_, .id = id, .side = side,
+             .price = at, .qty = qty, .disclosed = disclosed});
         ++r_.market_remainders_rested;
     }
 
@@ -297,6 +322,7 @@ private:
         o.qty = qty;
         o.disclosed = disclosed;
         book.add(o);
+        log({.op = EngineCommand::Op::Add, .symbol = current_symbol_, .order = o});
         if (market_day) {
             rest_market_remainder(book, id, side, qty, disclosed);
         }
@@ -319,6 +345,7 @@ private:
         }
 
         recorder_.fills.clear();
+        recorder_.rejected.clear();
         now_ = e.time;
         current_symbol_ = s;
         nse_parties_.clear();
@@ -345,10 +372,13 @@ private:
             if (book.contains(e.order_id)) {
                 if (e.market || e.price == 0) {
                     book.cancel(e.order_id);
+                    log({.op = EngineCommand::Op::Cancel, .symbol = s, .id = e.order_id});
                     submit(book, e.order_id, e.side, true, false, 0, e.qty, e.disclosed);
                 } else {
                     prevent_self_trades(book, e.order_id, e.side, false, e.price, e.qty, now_, nse_parties_);
                     book.modify(e.order_id, e.price, e.qty, e.disclosed);
+                    log({.op = EngineCommand::Op::Modify, .symbol = s, .id = e.order_id, .price = e.price,
+                         .qty = e.qty, .disclosed = e.disclosed});
                 }
             } else if (const auto it = parked_.find(e.order_id); it != parked_.end()) {
                 stop_loss = true;
@@ -369,6 +399,7 @@ private:
         case Activity::Cancel:
             if (book.contains(e.order_id)) {
                 book.cancel(e.order_id);
+                log({.op = EngineCommand::Op::Cancel, .symbol = s, .id = e.order_id});
             } else if (parked_.erase(e.order_id) > 0) {
                 stop_loss = true;
             } else {
@@ -377,6 +408,7 @@ private:
             // Otherwise an IOC or market remainder our engine already cancelled: nothing to do.
             break;
         }
+        log({.op = EngineCommand::Op::EndEvent, .symbol = s}); // the engine's work for this event ends here
 
         const std::size_t self_trades_before = oracle_.report().self_trade_events;
         const std::size_t incoming_cancelled_before = oracle_.report().ioc_stopped_incoming_cancelled;
@@ -392,25 +424,60 @@ private:
         r_.nse_trades += theirs.size();
         r_.events_with_nse_trades += !theirs.empty();
         r_.events_with_our_trades += !recorder_.fills.empty();
+        r_.engine_rejections += recorder_.rejected.size();
         traded_[s] = traded_[s] || !theirs.empty();
+
+        InstrumentResult& ir = r_.instruments[s];
+        ir.nse_trades += theirs.size();
+        ir.our_trades += recorder_.fills.size();
+        for (const Fill& f : recorder_.fills) {
+            for (const std::uint64_t v : {f.buy, f.sell, static_cast<std::uint64_t>(f.price),
+                                          static_cast<std::uint64_t>(f.qty)}) {
+                ir.our_trades_hash = fnv_mix(ir.our_trades_hash, v);
+            }
+        }
+        Qty event_qty = 0;
+        for (const Fill& f : theirs) {
+            const auto k = static_cast<std::size_t>(kind_of(f));
+            ++r_.nse_trades_by_kind[k];
+            event_qty += f.qty;
+        }
+        r_.nse_qty += event_qty;
+        // NSE's trades in this event count as matched (and before divergence, if the
+        // instrument has not diverged yet).
+        const auto count_matched = [&] {
+            r_.trades_matched += theirs.size();
+            r_.qty_matched += event_qty;
+            ir.trades_matched += theirs.size();
+            for (const Fill& f : theirs) {
+                ++r_.trades_matched_by_kind[static_cast<std::size_t>(kind_of(f))];
+            }
+            if (!diverged_[s]) {
+                r_.trades_matched_before_divergence += theirs.size();
+                r_.qty_matched_before_divergence += event_qty;
+                ir.trades_matched_before_divergence += theirs.size();
+                for (const Fill& f : theirs) {
+                    ++r_.trades_matched_before_divergence_by_kind[static_cast<std::size_t>(kind_of(f))];
+                }
+            }
+        };
 
         const bool fills_ok = recorder_.fills == theirs;
         const bool book_ok = fills_ok && book.snapshot() == nse_book(s) &&
                              same_slices(s, e.order_id, recorder_.fills, theirs);
         if (fills_ok && book_ok) {
             ++r_.events_matched;
-            r_.trades_matched += theirs.size();
-            if (!diverged_[s]) {
-                r_.trades_matched_before_divergence += theirs.size();
-            }
+            count_matched();
             return;
         }
 
         (fills_ok ? r_.events_book_mismatch : r_.events_fill_mismatch) += 1;
         if (fills_ok) {
-            r_.trades_matched += theirs.size(); // the fills were right; the book went wrong
+            count_matched(); // the fills were right; the book went wrong
         }
         diverged_[s] = true;
+        ++ir.differences;
+        r_.invariant_failures += !book.check_invariants();
 
         MismatchClass c = MismatchClass::Other;
         const auto involves_iceberg = [&] {
@@ -446,17 +513,28 @@ private:
         const auto ci = static_cast<std::size_t>(c);
         ++r_.by_class[ci];
         r_.trades_by_class[ci] += theirs.size();
+        r_.qty_by_class[ci] += event_qty;
+        auto& affected = r_.instruments_by_class[ci];
+        if (std::find(affected.begin(), affected.end(), s) == affected.end()) {
+            affected.push_back(s);
+        }
+        const std::string what = format_time_of_day(e.time) + " " + day_.instruments.name(s) + " " + kind(e) +
+                                 " " + std::to_string(e.order_id) + " " + to_string(e.side) + " " +
+                                 std::to_string(e.qty) + "@" + std::to_string(e.price) +
+                                 (fills_ok ? " | fills match, book differs"
+                                           : " | ours: " + describe(recorder_.fills) + " | NSE: " + describe(theirs));
+        r_.differences.push_back({c, what});
         if (examples_[ci] < kExamplesPerClass) {
             ++examples_[ci];
-            r_.examples.push_back(std::string(to_string(c)) + " | " + format_time_of_day(e.time) + " " +
-                                  day_.instruments.name(s) + " " + kind(e) + " " +
-                                  std::to_string(e.order_id) + " " + to_string(e.side) + " " +
-                                  std::to_string(e.qty) + "@" + std::to_string(e.price) +
-                                  (fills_ok ? " | fills match, book differs"
-                                            : " | ours: " + describe(recorder_.fills) +
-                                                  " | NSE: " + describe(theirs)));
+            r_.examples.push_back(std::string(to_string(c)) + " | " + what);
         }
         resync(s);
+    }
+
+    void log(const EngineCommand& c) {
+        if (log_ != nullptr) {
+            log_->push_back(c);
+        }
     }
 
     const Day& day_;
@@ -474,17 +552,31 @@ private:
     std::vector<std::unique_ptr<OrderBook>> books_;
     std::unordered_map<OrderId, ParkedStop> parked_;
     std::unordered_set<OrderId> iceberg_;
+    std::unordered_set<OrderId> stop_loss_; // entered with a trigger at any point
+
+    TradeKind kind_of(const Fill& f) const {
+        if (iceberg_.contains(f.buy) || iceberg_.contains(f.sell)) {
+            return TradeKind::Iceberg;
+        }
+        if (stop_loss_.contains(f.buy) || stop_loss_.contains(f.sell)) {
+            return TradeKind::StopLoss;
+        }
+        return TradeKind::Plain;
+    }
     std::vector<bool> diverged_;
     std::vector<bool> traded_;
     std::array<std::size_t, static_cast<std::size_t>(MismatchClass::Count)> examples_{};
     MatchingReport r_;
+    std::vector<EngineCommand>* log_ = nullptr;
 };
 
 } // namespace
 
 MatchingReport run_matching(const Day& day, const std::vector<BhavRow>& bhavcopy,
-                            const MatchingRules& rules) {
-    return MatchingReplay(day, bhavcopy, rules).run();
+                            const MatchingRules& rules, std::vector<EngineCommand>* engine_log) {
+    return MatchingReplay(day, bhavcopy, rules, engine_log).run();
 }
+
+std::vector<Price> engine_tick_sizes(const Day& day) { return infer_tick_sizes(day); }
 
 } // namespace nse::replay
