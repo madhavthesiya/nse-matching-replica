@@ -90,9 +90,25 @@ off (`replicate --mode M --without RULE`):
 - [self-trade prevention](docs/rules/self-trade-prevention.md): NSE cancels the resting order (and, once, the incoming one).
 - [stop-loss triggers](docs/rules/stop-loss-trigger.md), [modify quantity](docs/rules/modify-quantity.md), [tick sizes](docs/rules/tick-size.md), [trade timestamps](docs/rules/trade-timestamps.md).
 
+**Speed baseline** ([results/bench-2026-12-10-e44c895897c9.txt](results/bench-2026-12-10-e44c895897c9.txt)).
+This times the engine's own work on the 09:15:00–09:15:12 burst: the 138,268 calls Mode M made
+into the books, replayed on fresh books, after a check that they reproduce Mode M's trades hash
+for hash. Release build (`-O2`), pinned to one WSL2 vCPU, laptop on the charger, other apps closed.
+
+| | ns per order event |
+| --- | --- |
+| median pass (5 runs × 20 passes) | **283** (the whole burst: 39.6 ms) |
+| spread of the 5 run medians | 264 – 322 |
+| first, cold pass | 295 |
+
+This is the "before" number for Stage 3. The roughly 20% spread on this laptop (WSL2 on a hybrid
+CPU) means smaller changes need the cycle-counter timing and longer runs that Stage 3 adds
+first.
+
 ```bash
 ./scripts/replicate.sh       # regenerates everything in results/ from the downloaded data
 ./scripts/golden_check.sh    # replays and compares with tests/golden/ (used by every Stage 3 change)
+./scripts/bench_baseline.sh  # the speed baseline (quiet machine)
 ./build/release/apps/replicate --mode M --without self-trade   # what one rule is worth
 ```
 
