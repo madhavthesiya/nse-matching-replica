@@ -63,7 +63,7 @@ Every order event of NSE's sample is replayed through the engine in three modes:
 | **A** (auction) | Computes the opening auction ourselves and compares it with NSE's | Price (S3), every order's fill (S4), the 09:15 book |
 | **M** (matching) | Our engine decides every trade after 09:15, compared with NSE's trade by trade | S5, with every difference classified (S6) |
 
-**Results** ([REPLICATION_JSON](results/REPLICATION_JSON); readable copies in
+**Results** ([replication-2026-12-10-157886685db1.json](results/replication-2026-12-10-157886685db1.json); readable copies in
 [results/](results/)):
 
 | | |
