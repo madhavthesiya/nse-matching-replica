@@ -29,15 +29,10 @@ struct OrderBookTestAccess {
     }
     static void break_prev_link(OrderBook& b) { b.bids_.best().head->next->prev = nullptr; }
     static void add_empty_bid_level(OrderBook& b, Price price) { b.bids_.find_or_add(price); }
-    // Moves the i-th bid level (0 = best) and its orders to another price, without
+    // Moves the i-th bid level (0 = best), and so its orders, to another price without
     // re-sorting: the book's sorted keys still hold the old price.
-    static void reprice_bid_level(OrderBook& b, std::size_t i, Price price) {
-        auto& level = b.bids_.level(i);
-        level.price = price;
-        for (auto* o = level.head; o != nullptr; o = o->next) {
-            o->price = price;
-        }
-    }
+    static void reprice_bid_level(OrderBook& b, std::size_t i, Price price) { b.bids_.level(i).price = price; }
+    static void flip_best_bid_side(OrderBook& b) { b.bids_.best().side = Side::Sell; }
     // Takes the order out of the index but leaves it linked in its level. Its slot
     // stays in the book's pool, which frees it with the book.
     static void drop_from_index(OrderBook& b, OrderId id) { b.index_.erase(id); }
@@ -117,6 +112,12 @@ TEST_CASE("the invariant checker catches bid levels out of price order", "[invar
     Fixture f; // bids 10000 (orders 1, 2), then 9995 (order 3)
     OrderBookTestAccess::reprice_bid_level(f.book, 1, 10005);
     CHECK_THAT(f.why(), ContainsSubstring("levels out of price order"));
+}
+
+TEST_CASE("the invariant checker catches a level on the wrong side", "[invariants]") {
+    Fixture f;
+    OrderBookTestAccess::flip_best_bid_side(f.book);
+    CHECK_THAT(f.why(), ContainsSubstring("level on the wrong side"));
 }
 
 TEST_CASE("the invariant checker catches a level its price does not find", "[invariants]") {

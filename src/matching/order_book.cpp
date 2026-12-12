@@ -106,7 +106,7 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
 
     Order& o = *found;
     const bool new_is_iceberg = new_disclosed > 0 && new_disclosed < new_qty;
-    if (new_price == o.price && new_qty <= o.qty) {
+    if (new_price == o.level->price && new_qty <= o.qty) {
         // Same price and not larger: update in place, keep the queue position. An
         // iceberg keeps its current slice, cut down to the new disclosed size.
         o.level->total_qty -= o.qty - new_qty;
@@ -123,7 +123,7 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
     // An iceberg whose disclosed size is unchanged keeps what is left of its slice
     // (docs/rules/disclosed-quantity.md); otherwise it starts a full one.
     const bool keeps_slice = o.shown < o.qty && new_is_iceberg && new_disclosed == o.disclosed;
-    Incoming in{id, o.side, false, new_price, new_qty, new_disclosed,
+    Incoming in{id, o.level->side, false, new_price, new_qty, new_disclosed,
                 keeps_slice ? o.shown : new_disclosed};
     remove(*found);
     listener_.on_modified(id, new_price, new_qty, false);
@@ -200,8 +200,8 @@ void OrderBook::match(Incoming& in) {
 
 void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown) {
     Order* order = pool_.allocate();
-    *order = Order{.id = id, .side = side, .price = price, .qty = qty, .disclosed = disclosed,
-                   .shown = shown, .level = &levels(side).find_or_add(price)};
+    *order = Order{.id = id, .qty = qty, .disclosed = disclosed, .shown = shown,
+                   .level = &levels(side).find_or_add(price)};
     link_back(*order);
     index_.insert(id, order);
 }
@@ -248,7 +248,7 @@ void OrderBook::unlink(Order& o) noexcept {
 void OrderBook::remove(Order& o) {
     unlink(o);
     if (o.level->head == nullptr) {
-        levels(o.side).erase(*o.level);
+        levels(o.level->side).erase(*o.level);
     }
     index_.erase(o.id);
     pool_.release(&o); // `o` is a free slot after this line
@@ -324,7 +324,7 @@ std::optional<RestingOrder> OrderBook::find(OrderId id) const {
         return std::nullopt;
     }
     const Order& o = *found;
-    return RestingOrder{o.side, o.price, o.id, o.qty};
+    return RestingOrder{o.level->side, o.level->price, o.id, o.qty};
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +352,7 @@ std::vector<RestingOrder> OrderBook::snapshot() const {
         for (std::size_t i = 0; i < book->size(); ++i) {
             const Level& level = book->level(i);
             for (const Order* o = level.head; o != nullptr; o = o->next) {
-                out.push_back(RestingOrder{o->side, level.price, o->id, o->qty});
+                out.push_back(RestingOrder{level.side, level.price, o->id, o->qty});
             }
         }
     }
@@ -388,6 +388,9 @@ bool OrderBook::check_invariants(std::string* why) const {
             if (book.find(price) != &level) {
                 return fail(where() + ": not found by its own price");
             }
+            if (level.side != side) {
+                return fail(where() + ": level on the wrong side");
+            }
             if (level.head == nullptr || level.count == 0) {
                 return fail(where() + ": empty level left in the book");
             }
@@ -398,9 +401,6 @@ bool OrderBook::check_invariants(std::string* why) const {
                 const auto at = [&] { return where() + ", order " + std::to_string(o->id); };
                 if (o->prev != prev) {
                     return fail(at() + ": prev link broken");
-                }
-                if (o->side != side || o->price != price) {
-                    return fail(at() + ": side or price differs from its level");
                 }
                 if (o->level != &level) {
                     return fail(at() + ": level pointer points elsewhere");

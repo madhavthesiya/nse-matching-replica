@@ -98,18 +98,20 @@ private:
     using Levels = PriceLevels<Order>;
     using Level = Levels::Level;
 
-    struct Order {
+    // Exactly one 64-byte cache line, aligned to one (change 5): matching touches a
+    // single line per resting order. Its price and side are its level's, read through
+    // `level`, so an order cannot disagree with the level it rests in.
+    struct alignas(64) Order {
         OrderId id = 0;
-        Side side = Side::Buy;
-        Price price = 0;
         Qty qty = 0; // remaining quantity
         Qty disclosed = 0; // iceberg slice size; 0 = not an iceberg
         Qty shown = 0;     // what it shows now: qty, or the current slice of an iceberg
         Seq seq = 0; // place in the queue; only used by check_invariants to verify FIFO order
         Order* prev = nullptr;
         Order* next = nullptr; // also the pool's free-list link while the slot is free
-        Level* level = nullptr; // lets cancel reach its level without a search
+        Level* level = nullptr; // its price and side; lets cancel reach it without a search
     };
+    static_assert(sizeof(Order) == 64, "an Order is one cache line");
 
     Levels& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
     const Levels& levels(Side side) const noexcept {

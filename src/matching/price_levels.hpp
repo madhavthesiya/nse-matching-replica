@@ -38,6 +38,7 @@ struct PriceLevel {
     Price price = 0;
     Qty total_qty = 0;
     std::uint32_t count = 0;
+    Side side = Side::Buy; // fits in the padding after count: the level stays 48 bytes
     OrderT* head = nullptr; // oldest order: matched first
     OrderT* tail = nullptr; // newest order: new arrivals go here
     PriceLevel* next = nullptr; // the pool's free-list link while the slot is free
@@ -75,7 +76,7 @@ public:
             return *levels_[i];
         }
         Level* level = pool_.allocate();
-        *level = Level{.price = price};
+        *level = Level{.price = price, .side = side_};
         keys_.insert(keys_.begin() + static_cast<std::ptrdiff_t>(i), k);
         levels_.insert(levels_.begin() + static_cast<std::ptrdiff_t>(i), level);
         return *level;
