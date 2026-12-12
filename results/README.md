@@ -3,7 +3,10 @@
 Every number quoted in the top-level README must trace back to a file in this folder.
 
 - Dated files, `<kind>-<YYYY-MM-DD>-<git sha>.{json,txt}`, are kept for good: `replication-*.json`
-  (`scripts/replicate.sh`) and `bench-*.txt` (`scripts/bench_baseline.sh`).
+  (`scripts/replicate.sh`), `bench-*.txt` (`scripts/bench_baseline.sh`),
+  `bench-compare-<date>-<first sha>..<last sha>.txt` (`scripts/bench_compare.sh`: several
+  commits timed against each other in one quiet session) and `cachegrind-*.txt`
+  (`scripts/profile_cachegrind.sh`: simulated, so it does not need a quiet machine).
 - Undated files hold the latest run, readable: `oracle-mode-o.txt`, `auction-mode-a.txt`,
   `matching-mode-m.txt`, `python-check.txt` (all from `scripts/replicate.sh`), `nse-stats.txt`,
   `stage1-correctness.txt`.
