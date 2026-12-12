@@ -87,7 +87,7 @@ If the receiver falls behind, the kernel drops datagrams when a socket's receive
 full. The receiver reads those drops from `/proc/net/udp`, matched by the socket's inode.
 
 - The buffer asked for is 8 MB, but the kernel caps it at `net.core.rmem_max` (212,992 bytes by default; the kernel doubles it, so 425,984 is granted).
-- At full speed (~260K packets/s per line, a single-threaded receiver on a shared laptop), a few hundred packets overflow that buffer.
+- At full speed (~260K packets/s per line, a single-threaded receiver on a shared laptop), whether the buffer overflows depends on what else the machine is doing. The recorded run lost none; an earlier trial lost 130 (12 on A, 118 on B), one of them on both lines, which left Version A stuck.
 - Raising the cap needs root: `sudo sysctl -w net.core.rmem_max=33554432`. PR 4.8 measures both settings.
 
 ## How it is checked
