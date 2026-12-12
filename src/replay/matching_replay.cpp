@@ -408,7 +408,7 @@ private:
             // Otherwise an IOC or market remainder our engine already cancelled: nothing to do.
             break;
         }
-        log({.op = EngineCommand::Op::EndEvent, .symbol = s}); // the engine's work for this event ends here
+        log({.op = EngineCommand::Op::EndEvent, .symbol = s, .activity = e.activity}); // the engine's work ends here
 
         const std::size_t self_trades_before = oracle_.report().self_trade_events;
         const std::size_t incoming_cancelled_before = oracle_.report().ioc_stopped_incoming_cancelled;

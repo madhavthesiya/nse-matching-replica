@@ -2,10 +2,12 @@
 
 #include "day_builder.hpp"
 #include "replay/fnv.hpp"
+#include "replay/engine_log.hpp"
 #include "replay/report.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -120,4 +122,25 @@ TEST_CASE("fnv: matches the published FNV-1a vector, least significant byte firs
     STATIC_REQUIRE(kFnvOffset == 0xcbf29ce484222325ULL);
     CHECK(fnv_mix(kFnvOffset, 0x61) == expected);
     CHECK(fnv_mix(kFnvOffset, 1) != fnv_mix(kFnvOffset, 1ULL << 56)); // byte order matters
+}
+
+TEST_CASE("engine log: a saved log loads back identical, and a foreign file is refused") {
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 4, 10'000);
+    d.rm_trade(11, 2, 1, 4, 10'000);
+    d.rm(1'000, 999'999, Activity::Entry, Side::Buy, 1, 5'000); // dropped: final jiffy
+    const EngineLog log = record_engine_log(d.day, d.bhav);
+    REQUIRE(log.expected_trades == 1);
+    const auto path = std::filesystem::temp_directory_path() / "nse-engine-log-test.bin";
+    save_engine_log(log, path);
+    const EngineLog back = load_engine_log(path);
+    CHECK(back.ticks == log.ticks);
+    CHECK(back.expected_hashes == log.expected_hashes);
+    CHECK(back.expected_trades == 1);
+    REQUIRE(back.commands.size() == log.commands.size());
+    CHECK(std::memcmp(back.commands.data(), log.commands.data(), log.commands.size() * sizeof(EngineCommand)) == 0);
+    { std::ofstream(path) << "not a log"; }
+    CHECK_THROWS(load_engine_log(path));
+    std::filesystem::remove(path);
 }

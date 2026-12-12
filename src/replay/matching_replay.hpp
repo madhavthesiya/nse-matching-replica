@@ -145,6 +145,7 @@ struct EngineCommand {
     Qty qty = 0;
     Qty disclosed = 0;
     Qty shown = 0;
+    data::Activity activity = data::Activity::Entry; // EndEvent: what the NSE event was
 };
 
 MatchingReport run_matching(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,

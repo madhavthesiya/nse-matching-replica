@@ -39,6 +39,15 @@ add_library(nse_replay
   replay/oracle.cpp
   replay/auction_replay.cpp
   replay/matching_replay.cpp
-  replay/report.cpp)
+  replay/report.cpp
+  replay/engine_log.cpp)
 target_include_directories(nse_replay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_replay PUBLIC nse_matching nse_data nse_auction PRIVATE nse_warnings)
+
+# Stage 3 measuring tools. Linking this replaces the program's global operator new/delete
+# (timing/alloc_counter.hpp).
+add_library(nse_timing
+  timing/tsc.cpp
+  timing/alloc_counter.cpp)
+target_include_directories(nse_timing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_timing PRIVATE nse_warnings)

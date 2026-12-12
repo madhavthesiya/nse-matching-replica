@@ -8,4 +8,4 @@ add_executable(replicate replicate.cpp)
 target_link_libraries(replicate PRIVATE nse_replay nse_warnings)
 
 add_executable(replay_bench replay_bench.cpp)
-target_link_libraries(replay_bench PRIVATE nse_replay nse_warnings)
+target_link_libraries(replay_bench PRIVATE nse_replay nse_timing nse_warnings)
