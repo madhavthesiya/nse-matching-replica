@@ -1,0 +1,204 @@
+#include "net/receiver.hpp"
+
+#include "mtbt/codec.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+#include <sys/socket.h>
+#include <utility>
+#include <variant>
+
+namespace nse::net {
+
+std::size_t ReceiverReport::applied() const {
+    std::size_t n = 0;
+    for (std::size_t s = 1; s < streams.size(); ++s) {
+        n += static_cast<std::size_t>(streams[s].applied_through);
+    }
+    return n;
+}
+
+Receiver::Receiver(ReceiverConfig config)
+    : config_(std::move(config)), book_(std::vector<std::int16_t>(config_.stream_of_token)) {
+    const std::int16_t streams = book_.stream_count();
+    if (streams < 1) {
+        throw std::invalid_argument("receiver: the contract master has no streams");
+    }
+    if (!config_.line_a && !config_.line_b) {
+        throw std::invalid_argument("receiver: no line to listen on");
+    }
+    report_.streams.resize(static_cast<std::size_t>(streams) + 1);
+    gap_opened_at_.assign(static_cast<std::size_t>(streams) + 1, 0);
+    sequencers_.emplace_back(2);
+    for (std::int16_t s = 1; s <= streams; ++s) {
+        sequencers_.emplace_back(config_.ring);
+        if (config_.record_states) {
+            const std::size_t expect = s < static_cast<std::int16_t>(config_.expect_last_seq.size())
+                                           ? static_cast<std::size_t>(config_.expect_last_seq[static_cast<std::size_t>(s)])
+                                           : 0;
+            report_.streams[static_cast<std::size_t>(s)].states.reserve(expect);
+        }
+        for (const Line line : {Line::A, Line::B}) {
+            if ((line == Line::A && !config_.line_a) || (line == Line::B && !config_.line_b)) {
+                continue;
+            }
+            ReceiverSocketInfo info;
+            Fd fd = open_multicast_receiver(config_.addresses.endpoint(line, s), config_.addresses.interface,
+                                            config_.rcvbuf, &info);
+            report_.rcvbuf_granted = info.rcvbuf_granted;
+            sockets_.push_back(Socket{std::move(fd), line, s});
+        }
+    }
+}
+
+bool Receiver::all_done() const noexcept {
+    if (config_.expect_last_seq.empty()) {
+        return false;
+    }
+    for (std::size_t s = 1; s < sequencers_.size(); ++s) {
+        const std::int32_t want = s < config_.expect_last_seq.size() ? config_.expect_last_seq[s] : 0;
+        if (sequencers_[s].expected() <= want) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Receiver::apply_held(std::int16_t stream, std::span<const std::byte> packet) {
+    mtbt::Packet p;
+    if (mtbt::decode_packet(packet, p) != mtbt::DecodeError::Ok) {
+        ++report_.decode_errors; // cannot happen: it decoded when it arrived
+        return;
+    }
+    apply(stream, p);
+}
+
+void Receiver::apply(std::int16_t stream, const mtbt::Packet& p) {
+    if (const auto* o = std::get_if<mtbt::OrderMsg>(&p.body)) {
+        book_.apply(*o);
+    } else if (const auto* t = std::get_if<mtbt::TradeMsg>(&p.body)) {
+        book_.apply(*t);
+    }
+    StreamReport& r = report_.streams[static_cast<std::size_t>(stream)];
+    r.applied_through = p.header.seq;
+    if (config_.record_states) {
+        r.states.push_back(book_.stream_hash(stream));
+    }
+    if (send_times_) {
+        const std::int64_t sent = send_times_.get(stream, p.header.seq);
+        if (sent > 0) {
+            const std::int64_t now = now_ns();
+            report_.applied_ns.record(static_cast<std::uint64_t>(std::max<std::int64_t>(0, now - sent)));
+        } else {
+            ++report_.latency_unknown;
+        }
+    }
+}
+
+void Receiver::handle(const Socket& socket, std::span<const std::byte> bytes) {
+    const std::int64_t received = send_times_ ? now_ns() : 0;
+    mtbt::Packet p;
+    if (mtbt::decode_packet(bytes, p) != mtbt::DecodeError::Ok) {
+        ++report_.decode_errors;
+        return;
+    }
+    if (p.header.stream_id != socket.stream) {
+        ++report_.wrong_stream;
+        return;
+    }
+    const auto s = static_cast<std::size_t>(socket.stream);
+    StreamSequencer& seq = sequencers_[s];
+    StreamReport& r = report_.streams[s];
+    if (const auto* hb = std::get_if<mtbt::HeartbeatMsg>(&p.body)) {
+        ++r.heartbeats;
+        seq.note_last_seq(hb->last_seq);
+    } else if (std::holds_alternative<mtbt::ResponseMsg>(p.body)) {
+        ++report_.unexpected;
+        return;
+    } else {
+        const Offer offer = seq.offer(p.header.seq, bytes);
+        if (send_times_ && (offer == Offer::Next || offer == Offer::Held)) {
+            const std::int64_t sent = send_times_.get(socket.stream, p.header.seq);
+            if (sent > 0) {
+                report_.first_copy_ns.record(static_cast<std::uint64_t>(std::max<std::int64_t>(0, received - sent)));
+            }
+        }
+        if (offer == Offer::Next) {
+            apply(socket.stream, p);
+            seq.advance();
+            std::span<const std::byte> held;
+            while (seq.drain(held)) {
+                apply_held(socket.stream, held);
+            }
+        }
+    }
+    // Gap timing: a gap is open while something beyond `expected` is known to exist.
+    if (seq.has_gap() != r.gap_open) {
+        const std::int64_t now = now_ns();
+        if (seq.has_gap()) {
+            ++r.gaps;
+            gap_opened_at_[s] = now;
+        } else {
+            const std::int64_t open_for = now - gap_opened_at_[s];
+            r.gap_ns_max = std::max(r.gap_ns_max, open_for);
+            r.gap_ns_total += open_for;
+        }
+        r.gap_open = seq.has_gap();
+    }
+}
+
+ReceiverReport Receiver::run() {
+    std::byte buffer[2048];
+    const std::int64_t start = now_ns();
+    std::int64_t first = 0;
+    std::int64_t last = 0;
+    for (;;) {
+        bool any = false;
+        for (const Socket& socket : sockets_) {
+            for (;;) {
+                const ssize_t n = ::recv(socket.fd.get(), buffer, sizeof buffer, MSG_DONTWAIT);
+                if (n <= 0) {
+                    break; // EAGAIN: nothing more on this socket for now
+                }
+                any = true;
+                ++report_.datagrams[static_cast<int>(socket.line)];
+                if (!send_times_ && !config_.send_times.empty() && send_times_attempts_ < 3) {
+                    ++send_times_attempts_;
+                    try { // the sender creates the table just before it sends
+                        send_times_ = SendTimes::open(config_.send_times);
+                    } catch (const std::exception&) {
+                    }
+                }
+                handle(socket, std::span<const std::byte>(buffer, static_cast<std::size_t>(n)));
+            }
+        }
+        const std::int64_t now = now_ns();
+        if (any) {
+            first = report_.started ? first : now;
+            report_.started = true;
+            last = now;
+            if (all_done()) {
+                break;
+            }
+        } else if (report_.started ? now - last >= config_.idle_exit : now - start >= config_.start_timeout) {
+            break;
+        }
+    }
+    report_.elapsed_ns = last - first;
+    report_.book = book_.counters();
+    bool stuck = false;
+    for (std::size_t s = 1; s < sequencers_.size(); ++s) {
+        StreamReport& r = report_.streams[s];
+        r.sequencer = sequencers_[s].counters();
+        r.highest_known = sequencers_[s].highest_known();
+        stuck = stuck || r.gap_open;
+    }
+    for (const Socket& socket : sockets_) {
+        report_.kernel_drops[static_cast<int>(socket.line)] += kernel_drops(socket.fd.get());
+    }
+    report_.complete = report_.started && !stuck &&
+                       (config_.expect_last_seq.empty() || all_done());
+    return std::move(report_);
+}
+
+} // namespace nse::net

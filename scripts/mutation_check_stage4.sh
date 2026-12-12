@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mutation check for Stage 4 (src/mtbt, src/feed): plant one deliberate bug at a time and
-# confirm the [mtbt] and [feed] tests fail. A mutant that breaks a static_assert in the
+# Mutation check for Stage 4 (src/mtbt, src/feed, src/net): plant one deliberate bug at a time
+# and confirm the [mtbt], [feed] and [net] tests fail. A mutant that breaks a static_assert in the
 # tests fails to build; that counts as caught. Needs a configured debug preset.
 #
 # Safety: the sources are copied before anything is planted and restored at exit, and the
@@ -8,13 +8,23 @@
 # interrupted run can never be saved as the "original".
 set -u
 cd "$(dirname "$0")/.."
-FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp"
+FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp
+       src/net/sequencer.cpp src/net/sequencer.hpp src/net/faults.cpp src/net/pacer.cpp src/net/feed_file.cpp
+       src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp"
 C=src/mtbt/codec.cpp
 H=src/mtbt/codec.hpp
 M=src/mtbt/master.cpp
 BB=src/feed/book_builder.cpp
 FB=src/feed/feed_builder.cpp
-TESTS="[mtbt],[feed]"
+SQ=src/net/sequencer.cpp
+SQH=src/net/sequencer.hpp
+FA=src/net/faults.cpp
+PA=src/net/pacer.cpp
+FF=src/net/feed_file.cpp
+ST=src/net/send_times.cpp
+RX=src/net/receiver.cpp
+VF=src/net/verify.cpp
+TESTS="[mtbt],[feed],[net]"
 
 if ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
    ! ./build/debug/tests/unit_tests "$TESTS" >/dev/null 2>&1; then
@@ -128,4 +138,36 @@ run "feed: re-sync keeps stale orders"   $FB '                for (const BookOrd
 run "feed: refill sent as N"             $FB 'emit_order(seen ? mtbt::MsgType::ModifyOrder : mtbt::MsgType::NewOrder, want);' 'emit_order(mtbt::MsgType::NewOrder, want);'
 run "feed: one sequence for all streams" $FB 'const std::int32_t seq = ++feed_.last_seq[static_cast<std::size_t>(stream)];' 'const std::int32_t seq = static_cast<std::int32_t>(++feed_.messages); --feed_.messages; ++feed_.last_seq[static_cast<std::size_t>(stream)];'
 run "feed: opening stamped at event 1"   $FB '            now_ = mtbt::jiffies_to_nanos(in_.open_time);' '            now_ = mtbt::jiffies_to_nanos(in_.event_times.empty() ? in_.open_time : in_.event_times[0]);'
+# src/net. Not here, on purpose: mutants that only line B's copies would hide (a sender that
+# never releases reordered packets, no line B delay, a receiver that ignores heartbeats or
+# the wrong-stream check). The tests cannot see them, and scripts/feed_run.sh is the check.
+run "seq: ring one slot bigger"          $SQ '>= static_cast<std::int64_t>(capacity())) {' '> static_cast<std::int64_t>(capacity())) {'
+run "seq: old packets held again"        $SQ '    if (seq < expected_) {
+        ++counters_.duplicates;' '    if (seq < expected_ - 1) {
+        ++counters_.duplicates;'
+run "seq: held copy stored twice"        $SQ '    Slot& s = slot(seq);
+    if (s.seq == seq) {
+        ++counters_.duplicates;
+        return Offer::Duplicate;
+    }' '    Slot& s = slot(seq);'
+run "seq: drain does not advance"        $SQ '    ++counters_.drained;
+    ++expected_;' '    ++counters_.drained;'
+run "seq: skip keeps covered packets"    $SQ 'if (s.seq != 0 && s.seq <= seq) {' 'if (false) {'
+run "seq: gap needs two missing"         $SQH 'return highest_ >= expected_;' 'return highest_ > expected_;'
+run "seq: first held found one late"     $SQ 'for (std::int32_t seq = expected_ + 1; seq <= end; ++seq) {' 'for (std::int32_t seq = expected_ + 2; seq <= end; ++seq) {'
+run "faults: bursts one short"           $FA 'burst_left_ = config_.burst_length - 1;' 'burst_left_ = config_.burst_length - 2;'
+run "faults: half the drops"             $FA 'if (drop < config_.drop) {' 'if (drop < config_.drop / 2) {'
+run "faults: seed ignored"               $FA 'state_(config.seed)' 'state_(1)'
+run "pacer: long gaps kept"              $PA 'exchange += std::min(gap, config.max_gap);' 'exchange += gap;'
+run "pacer: speed ignored"               $PA 'static_cast<double>(exchange) / config.speed' 'static_cast<double>(exchange)'
+run "pacer: rate starts late"            $PA 'static_cast<double>(i) * 1e9 / config.rate' 'static_cast<double>(i + 1) * 1e9 / config.rate'
+run "feed file: seq gaps accepted"       $FF 'if (p.header.seq != last + 1) {' 'if (p.header.seq <= last) {'
+run "send times: slot off by one"        $ST 'base_[2 + stream] + seq - 1;' 'base_[2 + stream] + seq;'
+run "send times: past the end read"      $ST '    if (seq > count) {' '    if (seq > count + 1) {'
+run "receiver: duplicates applied"       $RX 'if (offer == Offer::Next) {' 'if (offer == Offer::Next || offer == Offer::Duplicate) {'
+run "receiver: held never drained"       $RX 'while (seq.drain(held)) {' 'while (false && seq.drain(held)) {'
+run "receiver: states not recorded"      $RX 'r.states.push_back(book_.stream_hash(stream));' 'r.states.push_back(0);'
+run "receiver: done one message early"   $RX 'if (sequencers_[s].expected() <= want) {' 'if (sequencers_[s].expected() < want) {'
+run "verify: mismatches not counted"     $VF '            if (report.streams[s].states[at] != reference.stream_hash(r.stream)) {' '            if (false) {'
+run "verify: final books not compared"   $VF 'reference.token_hash(token) != receiver_book.token_hash(token) ||' ''
 echo "caught $caught of $total"

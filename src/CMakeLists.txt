@@ -58,6 +58,20 @@ add_library(nse_feed
 target_include_directories(nse_feed PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_feed PUBLIC nse_mtbt nse_matching nse_replay PRIVATE nse_warnings)
 
+# net: the UDP feed (Stage 4): sockets, sequencer, faults, pacing, sender and receiver.
+add_library(nse_net
+  net/udp.cpp
+  net/sequencer.cpp
+  net/faults.cpp
+  net/pacer.cpp
+  net/feed_file.cpp
+  net/send_times.cpp
+  net/sender.cpp
+  net/receiver.cpp
+  net/verify.cpp)
+target_include_directories(nse_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_net PUBLIC nse_mtbt nse_feed PRIVATE nse_warnings)
+
 # Stage 3 measuring tools. Linking this replaces the program's global operator new/delete
 # (timing/alloc_counter.hpp).
 add_library(nse_timing
