@@ -44,6 +44,13 @@ add_library(nse_replay
 target_include_directories(nse_replay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_replay PUBLIC nse_matching nse_data nse_auction PRIVATE nse_warnings)
 
+# mtbt: NSE's tick-by-tick feed format (Stage 4): encoder, decoder, contract master file.
+add_library(nse_mtbt
+  mtbt/codec.cpp
+  mtbt/master.cpp)
+target_include_directories(nse_mtbt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_mtbt PUBLIC nse_core PRIVATE nse_warnings)
+
 # Stage 3 measuring tools. Linking this replaces the program's global operator new/delete
 # (timing/alloc_counter.hpp).
 add_library(nse_timing
