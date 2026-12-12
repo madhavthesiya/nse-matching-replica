@@ -138,6 +138,7 @@ void OrderBook::reset() noexcept {
     bids_.clear();
     asks_.clear();
     index_.clear();
+    pool_.reset();
     next_seq_ = 0;
 }
 
@@ -181,8 +182,8 @@ void OrderBook::match(Incoming& in) {
             level.total_qty -= fill;
             if (resting->qty == 0) {
                 unlink(*resting);
-                const OrderId resting_id = resting->id; // copy: erase frees the order
-                index_.erase(resting_id);
+                index_.erase(resting->id);
+                pool_.release(resting);
             } else if (fill >= resting->shown) {
                 // Only an iceberg gets here: a non-iceberg shows all it has.
                 resting->shown = iceberg::shown(resting->disclosed, resting->qty);
@@ -199,16 +200,11 @@ void OrderBook::match(Incoming& in) {
 }
 
 void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown) {
-    auto order = std::make_unique<Order>();
-    order->id = id;
-    order->side = side;
-    order->price = price;
-    order->qty = qty;
-    order->disclosed = disclosed;
-    order->shown = shown;
-    order->level = levels(side).try_emplace(price).first;
+    Order* order = pool_.allocate();
+    *order = Order{.id = id, .side = side, .price = price, .qty = qty, .disclosed = disclosed,
+                   .shown = shown, .level = levels(side).try_emplace(price).first};
     link_back(*order);
-    index_.emplace(id, std::move(order));
+    index_.emplace(id, order);
 }
 
 // Appends an order at the tail of its level's queue: the newest at a price is served
@@ -248,16 +244,16 @@ void OrderBook::unlink(Order& o) noexcept {
     level.total_qty -= o.qty;
 }
 
-// Removes a resting order completely: queue, empty level and index. O(1):
+// Removes a resting order completely: queue, empty level, index and pool slot. O(1):
 // erasing a map element through an iterator needs no search.
 void OrderBook::remove(Index::iterator it) {
-    Order& o = *it->second;
-    const auto level_it = o.level;
-    unlink(o);
-    if (level_it->second.head == nullptr) {
-        levels(o.side).erase(level_it);
+    Order* o = it->second;
+    unlink(*o);
+    if (o->level->second.head == nullptr) {
+        levels(o->side).erase(o->level);
     }
-    index_.erase(it); // frees the order; `o` is dangling after this line
+    index_.erase(it);
+    pool_.release(o); // `o` is a free slot after this line
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +414,7 @@ bool OrderBook::check_invariants(std::string* why) const {
                     return fail(at() + ": queue not in entry order (FIFO broken)");
                 }
                 const auto found = index_.find(o->id);
-                if (found == index_.end() || found->second.get() != o) {
+                if (found == index_.end() || found->second != o) {
                     return fail(at() + ": missing from the index");
                 }
                 total += o->qty;

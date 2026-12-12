@@ -7,20 +7,21 @@
 //
 //   bids_ / asks_   std::map<Price, Level>, best price at begin() on both sides
 //   Level           total quantity, order count, head/tail of a doubly linked queue
-//   Order           lives on the heap; carries its own prev/next links (an
-//                   "intrusive" list) and an iterator to the level it rests in
-//   index_          OrderId -> Order, so cancel and modify find an order in O(1)
+//   Order           lives in the book's pool_ (no allocation per order once the pool
+//                   has grown); carries its own prev/next links (an "intrusive"
+//                   list) and an iterator to the level it rests in
+//   index_          OrderId -> Order*, so cancel and modify find an order in O(1)
 //
 //   asks_:  10005 -> [B 7] <-> [E 20]
 //           10010 -> [F 3]
 //   index_: B -> &B, E -> &E, F -> &F
 
 #include "matching/api.hpp"
+#include "matching/pool.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -118,11 +119,11 @@ private:
         Qty shown = 0;     // what it shows now: qty, or the current slice of an iceberg
         Seq seq = 0; // place in the queue; only used by check_invariants to verify FIFO order
         Order* prev = nullptr;
-        Order* next = nullptr;
+        Order* next = nullptr; // also the pool's free-list link while the slot is free
         LevelMap::iterator level; // lets cancel erase an empty level without a search
     };
 
-    using Index = std::unordered_map<OrderId, std::unique_ptr<Order>>;
+    using Index = std::unordered_map<OrderId, Order*>;
 
     LevelMap& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
     const LevelMap& levels(Side side) const noexcept {
@@ -154,6 +155,7 @@ private:
     LevelMap bids_{PriceOrder{true}};
     LevelMap asks_{PriceOrder{false}};
     Index index_;
+    FreeListPool<Order> pool_; // owns every Order; declared last, so it outlives nothing
 };
 
 } // namespace nse

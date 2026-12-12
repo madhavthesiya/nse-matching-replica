@@ -29,13 +29,9 @@ struct OrderBookTestAccess {
     }
     static void break_prev_link(OrderBook& b) { b.bids_.begin()->second.head->next->prev = nullptr; }
     static void add_empty_bid_level(OrderBook& b, Price price) { b.bids_.try_emplace(price); }
-    // Takes the order out of the index but leaves it linked in its level. The caller
-    // owns the returned order, so nothing leaks and nothing is freed while still linked.
-    static auto drop_from_index(OrderBook& b, OrderId id) {
-        auto owned = std::move(b.index_.at(id));
-        b.index_.erase(id);
-        return owned;
-    }
+    // Takes the order out of the index but leaves it linked in its level. Its slot
+    // stays in the book's pool, which frees it with the book.
+    static void drop_from_index(OrderBook& b, OrderId id) { b.index_.erase(id); }
 };
 
 } // namespace nse
@@ -110,6 +106,6 @@ TEST_CASE("the invariant checker catches an empty level left behind", "[invarian
 
 TEST_CASE("the invariant checker catches an order missing from the index", "[invariants]") {
     Fixture f;
-    const auto orphan = OrderBookTestAccess::drop_from_index(f.book, 2);
+    OrderBookTestAccess::drop_from_index(f.book, 2);
     CHECK_THAT(f.why(), ContainsSubstring("missing from the index"));
 }
