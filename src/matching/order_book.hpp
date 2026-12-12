@@ -31,12 +31,16 @@
 
 namespace nse {
 
-class OrderBook {
+// L is the listener type. OrderBook (below) uses the virtual Listener; code that
+// knows its listener's concrete type can use BasicOrderBook<ThatType> (with
+// order_book_impl.hpp) so every event is a direct call the compiler can inline.
+template <class L>
+class BasicOrderBook {
 public:
-    explicit OrderBook(Listener& listener, Price tick_size = 5);
+    explicit BasicOrderBook(L& listener, Price tick_size = 5);
 
-    OrderBook(const OrderBook&) = delete;
-    OrderBook& operator=(const OrderBook&) = delete;
+    BasicOrderBook(const BasicOrderBook&) = delete;
+    BasicOrderBook& operator=(const BasicOrderBook&) = delete;
 
     void add(const NewOrder& order);
     void cancel(OrderId id);
@@ -137,7 +141,7 @@ private:
     void remove(Order& order);
     void debug_check() const;
 
-    Listener& listener_;
+    L& listener_;
     Price tick_;
     Seq next_seq_ = 0;
     Levels bids_{Side::Buy};
@@ -145,5 +149,8 @@ private:
     OrderIndex<Order> index_;
     FreeListPool<Order> pool_; // owns every Order (nothing reads an Order while the book is destroyed)
 };
+
+using OrderBook = BasicOrderBook<Listener>;
+extern template class BasicOrderBook<Listener>; // compiled once, in order_book.cpp
 
 } // namespace nse

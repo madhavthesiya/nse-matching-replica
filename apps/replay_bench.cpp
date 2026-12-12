@@ -22,7 +22,7 @@
 //                         valgrind --tool=cachegrind --instr-at-start=no --cache-sim=yes
 //                         --branch-sim=yes ./replay_bench --log FILE --mode cachegrind
 
-#include "matching/order_book.hpp"
+#include "matching/order_book_impl.hpp" // BasicOrderBook<BenchListener>
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
 #include "replay/engine_log.hpp"
@@ -133,7 +133,7 @@ public:
             if (books_[c.symbol]) {
                 books_[c.symbol]->reset();
             } else {
-                books_[c.symbol] = std::make_unique<OrderBook>(listener_, ticks_[c.symbol]);
+                books_[c.symbol] = std::make_unique<Book>(listener_, ticks_[c.symbol]);
             }
             break;
         case Op::InsertResting:
@@ -156,7 +156,10 @@ public:
 private:
     const std::vector<Price>& ticks_;
     BenchListener& listener_;
-    std::vector<std::unique_ptr<OrderBook>> books_;
+    // The book knows its listener's concrete (final) type, so every event is a direct
+    // call the compiler can inline, not a virtual call (Stage 3, change 4).
+    using Book = BasicOrderBook<BenchListener>;
+    std::vector<std::unique_ptr<Book>> books_;
 };
 
 double median(std::vector<double> v) {
