@@ -21,7 +21,7 @@ trap 'rm -rf "$tmp"' EXIT
 valgrind --tool=cachegrind --instr-at-start=no --cache-sim=yes --branch-sim=yes \
   --cachegrind-out-file="$tmp/cg.out" "$bench" --log "$dir/$sha.log" --mode cachegrind \
   >"$tmp/stdout" 2>"$tmp/stderr"
-events=$(awk '/^cachegrind: one pass of/ {print $5}' "$tmp/stdout")
+events=$(sed -n 's/^cachegrind: .* of \([0-9]*\) order events.*/\1/p' "$tmp/stdout")
 
 # valgrind's summary lines look like "==123== D1  misses:   1,234,567  (...)".
 total() { grep -m1 -E "== $1:" "$tmp/stderr" | cut -d: -f2 | awk '{gsub(/,/, "", $1); print $1}'; }
@@ -31,6 +31,7 @@ annotate() { cg_annotate --show=Ir,D1mr,D1mw,DLmr,Bcm --sort=Ir "$tmp/cg.out" 2>
 out="results/cachegrind-$(date -u +%Y-%m-%d)-$sha.txt"
 {
   echo "# cachegrind: one engine pass of the 09:15:00-09:15:12 burst, $events order events"
+  echo "# replay_bench says: $(grep '^cachegrind:' "$tmp/stdout")"
   echo "# Revision $sha: $(git log -1 --format=%s "$sha")"
   echo "# Simulated by $(valgrind --version) (not hardware counters; WSL2 has none)."
   echo

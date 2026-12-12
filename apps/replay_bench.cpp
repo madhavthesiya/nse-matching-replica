@@ -128,7 +128,14 @@ public:
     void apply(const EngineCommand& c) {
         listener_.symbol = c.symbol;
         switch (c.op) {
-        case Op::ResetBook: books_[c.symbol] = std::make_unique<OrderBook>(listener_, ticks_[c.symbol]); break;
+        case Op::ResetBook:
+            // Reuse the book and the memory it has grown, as a running engine would.
+            if (books_[c.symbol]) {
+                books_[c.symbol]->reset();
+            } else {
+                books_[c.symbol] = std::make_unique<OrderBook>(listener_, ticks_[c.symbol]);
+            }
+            break;
         case Op::InsertResting:
             books_[c.symbol]->insert_resting(c.id, c.side, c.price, c.qty, c.disclosed, c.shown);
             break;
@@ -165,8 +172,9 @@ struct Pass {
     std::size_t allocations = 0;
 };
 
-Pass throughput_pass(const EngineLog& log, const Workload& w, BenchListener& listener) {
-    Books books(log.ticks, listener);
+// Every pass starts with the setup commands, whose ResetBook empties each book
+// (keeping its memory) before the 09:15 book is built again.
+Pass throughput_pass(Books& books, const Workload& w) {
     books.apply(w.setup);
     Pass p;
     const timing::AllocationScope allocations;
@@ -180,14 +188,15 @@ Pass throughput_pass(const EngineLog& log, const Workload& w, BenchListener& lis
 
 void throughput(const EngineLog& log, const Workload& w, int runs, int passes) {
     BenchListener listener;
-    const Pass cold = throughput_pass(log, w, listener);
+    Books books(log.ticks, listener);
+    const Pass cold = throughput_pass(books, w);
     std::vector<double> run_medians;
     std::vector<double> all;
     std::size_t max_allocations = cold.allocations;
     for (int r = 0; r < runs; ++r) {
         std::vector<double> ns;
         for (int p = 0; p < passes; ++p) {
-            const Pass x = throughput_pass(log, w, listener);
+            const Pass x = throughput_pass(books, w);
             ns.push_back(x.ns);
             max_allocations = std::max(max_allocations, x.allocations);
         }
@@ -218,8 +227,7 @@ struct Latencies {
     std::array<timing::Histogram, kKinds> h{};
 };
 
-void latency_pass(const EngineLog& log, const Workload& w, BenchListener& listener, Latencies& out) {
-    Books books(log.ticks, listener);
+void latency_pass(Books& books, const Workload& w, const BenchListener& listener, Latencies& out) {
     books.apply(w.setup);
     std::size_t next_resync = 0; // re-syncs are applied between events, untimed
     for (const EventSpan& ev : w.events) {
@@ -260,11 +268,12 @@ void print_latencies(const char* title, const Latencies& l, const timing::Calibr
 
 void latency(const EngineLog& log, const Workload& w, int runs, int passes, const timing::Calibration& cal) {
     BenchListener listener;
+    Books books(log.ticks, listener);
     Latencies cold;
     Latencies warm;
     for (int r = 0; r < runs; ++r) {
         for (int p = 0; p < passes; ++p) {
-            latency_pass(log, w, listener, r == 0 && p == 0 ? cold : warm);
+            latency_pass(books, w, listener, r == 0 && p == 0 ? cold : warm);
         }
     }
     const std::size_t untimed = static_cast<std::size_t>(std::count_if(
@@ -281,11 +290,14 @@ void latency(const EngineLog& log, const Workload& w, int runs, int passes, cons
 void cachegrind_pass(const EngineLog& log, const Workload& w) {
     BenchListener listener;
     Books books(log.ticks, listener);
+    books.apply(w.setup); // a first, untimed pass, so the books have grown their memory
+    books.apply(w.timed);
+    listener.trades = 0;
     books.apply(w.setup);
     CACHEGRIND_START_INSTRUMENTATION;
     books.apply(w.timed);
     CACHEGRIND_STOP_INSTRUMENTATION;
-    std::printf("cachegrind: one pass of %zu order events, %zu trades (divide cachegrind's totals by the events)\n",
+    std::printf("cachegrind: one warm pass (the second) of %zu order events, %zu trades (divide cachegrind's totals by the events)\n",
                 w.events.size(), listener.trades);
 }
 
@@ -344,18 +356,24 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        // Check: the log reproduces Mode M's trades, instrument by instrument.
+        // Check: the log reproduces Mode M's trades, instrument by instrument, on new
+        // books and again on the same books after a reset (which the passes rely on).
         BenchListener check;
         check.hashing = true;
-        check.hashes.assign(log.ticks.size(), replay::kFnvOffset);
         Books verify(log.ticks, check);
-        verify.apply(w.setup);
-        verify.apply(w.timed);
         std::size_t wrong = 0;
-        for (std::size_t s = 0; s < log.ticks.size(); ++s) {
-            wrong += check.hashes[s] != log.expected_hashes[s];
+        bool ok = true;
+        for (int round = 0; round < 2; ++round) {
+            check.trades = 0;
+            check.hashes.assign(log.ticks.size(), replay::kFnvOffset);
+            verify.apply(w.setup);
+            verify.apply(w.timed);
+            for (std::size_t s = 0; s < log.ticks.size(); ++s) {
+                wrong += check.hashes[s] != log.expected_hashes[s];
+            }
+            ok = ok && check.trades == log.expected_trades;
         }
-        const bool ok = wrong == 0 && check.trades == log.expected_trades && check.rejected == 0;
+        ok = ok && wrong == 0 && check.rejected == 0;
         std::printf("workload: %zu order events, %zu engine calls (+%zu to build the 09:15 books), %zu trades\n",
                     w.events.size(), w.timed.size() - w.events.size(), w.setup.size(), check.trades);
         std::printf("check: %s (instruments with a different trade hash: %zu, rejections: %zu)\n",

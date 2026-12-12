@@ -39,6 +39,9 @@ public:
     void cancel(OrderId id);
     // NSE's modify carries the order's whole new state, disclosed quantity included.
     void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
+    // Empties the book (no listener events) and keeps the memory it has grown, so a
+    // book that is reused does not allocate again. Same tick size and listener.
+    void reset() noexcept;
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;

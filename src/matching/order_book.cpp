@@ -134,6 +134,13 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
     debug_check();
 }
 
+void OrderBook::reset() noexcept {
+    bids_.clear();
+    asks_.clear();
+    index_.clear();
+    next_seq_ = 0;
+}
+
 Qty OrderBook::shown(OrderId id) const {
     const auto it = index_.find(id);
     return it == index_.end() ? 0 : it->second->shown;
