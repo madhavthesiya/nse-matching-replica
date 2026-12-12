@@ -200,16 +200,30 @@ answers `E`.
 
 ## What the feed carries: our choices where the spec is silent
 
-These were approved in the Stage 4 plan. PR 4.2 implements them. They are assumptions, not NSE
-facts.
+These are assumptions, not NSE facts. They were approved in the Stage 4 plan and implemented in
+`src/feed/feed_builder.*` and `apps/mtbt_encode.cpp`.
 
 | Question | Choice |
 | --- | --- |
-| Source of the messages | Our engine's own output in the Mode M run (orders accepted, trades made), not NSE's records |
-| Iceberg (disclosed-quantity) orders | Only the visible slice is sent. A refill is sent as `M`; the receiver treats it as new if the old slice was used up. Hidden size never appears |
-| Market orders | Not sent (spec). A remainder that rests in the book under our 09:15 rule is sent as `N` at its resting price |
-| IOC remainders, self-trade cancels | Sent as `X` |
-| Stop-loss orders | Sent as `N` when triggered |
-| Pre-open | Auction trades with both order ids 0, then every carried-forward order as `N` |
+| Source of the messages | Our engine's own run: Mode M's engine log (every call its books received) replayed on fresh books, not NSE's records |
+| Opening | The feed starts with the 09:15 book: every resting order as `N`, stamped 09:15:00.000 |
+| Auction trades | **Not sent** (a change from the plan). Our auction code keeps only counts and hashes of its fills, not the fills themselves, and the spec lets these trades carry order ids of 0, so they would change nothing in a receiver's book |
+| Timestamps | Every message caused by one NSE order event carries that event's time |
+| Aggressive orders | `N` first, then one `T` per fill, then `X` for an IOC remainder |
+| Iceberg (disclosed-quantity) orders | Only the visible slice is ever sent; the hidden size never appears. A refill is sent as `M`; if the receiver had already removed the used-up slice, the spec's "unknown modify = new" rule brings it back |
+| Market orders | Not sent (spec), including those Mode M hands to the engine as price-protected IOCs (the program passes their ids from the day). Their fills name an id the receiver doesn't know, which it ignores. A remainder left resting under our 09:15 rule is sent as `N` at its resting price |
+| Cancels, IOC remainders, self-trade removals | `X` |
+| Stop-loss orders | `N` when triggered (Mode M submits them then) |
+| Re-syncs | Mode M sometimes replaces the engine's book for a stock with NSE's. The feed sends `X` for every order the receiver holds for that stock, then `N` for the new book |
+| Tokens and streams | Tokens number the instruments alphabetically (unrelated to activity), and 4 streams take contiguous blocks of tokens, as in the spec's example. Numbering by first appearance in the file put the busiest stocks on one stream |
 | Snapshot refresh | Every 1 second of exchange time rather than 30: the sample has only 12 seconds of continuous trading. Timed by message timestamps, so runs repeat exactly at any send speed |
-| Streams | 4 by default, configurable |
+
+**How the feed is kept exact.** Most messages are natural: the order as it arrives, then each fill
+as the engine makes it. That is not always enough. An iceberg refills, an aggressive iceberg
+fills past the slice it showed, and a market remainder comes to rest. So after every engine
+command, the builder compares the orders the command touched in two places: the engine's book,
+and the book a receiver would now hold (a `BookBuilder` fed the same messages). It then sends the
+`M`, `N` or `X` that closes any gap. After every event it compares the whole book of that stock;
+the count of differences must be 0. `mtbt_encode` then decodes the written file into a fresh
+`BookBuilder` and checks the 09:15 and final books for every stock. The result is in
+`results/stage4-encoder-check.txt`.

@@ -9,7 +9,8 @@ Every number quoted in the top-level README must trace back to a file in this fo
   (`scripts/profile_cachegrind.sh`: simulated, so it does not need a quiet machine).
 - Undated files hold the latest run, readable: `oracle-mode-o.txt`, `auction-mode-a.txt`,
   `matching-mode-m.txt`, `python-check.txt` (all from `scripts/replicate.sh`), `nse-stats.txt`,
-  `stage1-correctness.txt`.
+  `stage1-correctness.txt`, `stage4-encoder-check.txt` (`scripts/encoder_check.sh`: the MTBT
+  feed checked from its bytes alone).
 - Every file embeds the output of `scripts/machine_info.sh`, the data checksums, the build
   preset, the number of runs, and (for replication) the rule switches used.
 - Never edit a result file by hand. If a result is wrong, fix the code and produce a new file.
