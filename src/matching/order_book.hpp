@@ -10,13 +10,15 @@
 //   Order           lives in the book's pool_ (no allocation per order once the pool
 //                   has grown); carries its own prev/next links (an "intrusive"
 //                   list) and an iterator to the level it rests in
-//   index_          OrderId -> Order*, so cancel and modify find an order in O(1)
+//   index_          OrderId -> Order*, an open-addressing hash table (order_index.hpp),
+//                   so cancel and modify find an order in O(1)
 //
 //   asks_:  10005 -> [B 7] <-> [E 20]
 //           10010 -> [F 3]
 //   index_: B -> &B, E -> &E, F -> &F
 
 #include "matching/api.hpp"
+#include "matching/order_index.hpp"
 #include "matching/pool.hpp"
 
 #include <cstddef>
@@ -24,7 +26,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace nse {
@@ -123,8 +124,6 @@ private:
         LevelMap::iterator level; // lets cancel erase an empty level without a search
     };
 
-    using Index = std::unordered_map<OrderId, Order*>;
-
     LevelMap& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
     const LevelMap& levels(Side side) const noexcept {
         return side == Side::Buy ? bids_ : asks_;
@@ -146,7 +145,7 @@ private:
     void rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown);
     void link_back(Order& order) noexcept;
     void unlink(Order& order) noexcept;
-    void remove(Index::iterator it);
+    void remove(Order& order);
     void debug_check() const;
 
     Listener& listener_;
@@ -154,7 +153,7 @@ private:
     Seq next_seq_ = 0;
     LevelMap bids_{PriceOrder{true}};
     LevelMap asks_{PriceOrder{false}};
-    Index index_;
+    OrderIndex<Order> index_;
     FreeListPool<Order> pool_; // owns every Order; declared last, so it outlives nothing
 };
 

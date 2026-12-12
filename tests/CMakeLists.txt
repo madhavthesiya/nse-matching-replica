@@ -19,6 +19,7 @@ add_executable(unit_tests
   unit/test_report.cpp
   unit/test_timing.cpp
   unit/test_pool.cpp
+  unit/test_order_index.cpp
   unit/test_auction.cpp)
 target_link_libraries(unit_tests PRIVATE nse_testkit nse_data nse_replay nse_timing Catch2::Catch2WithMain nse_warnings)
 

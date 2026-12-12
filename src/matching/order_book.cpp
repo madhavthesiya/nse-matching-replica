@@ -70,20 +70,20 @@ void OrderBook::add(const NewOrder& o) {
 }
 
 void OrderBook::cancel(OrderId id) {
-    const auto it = index_.find(id);
-    if (it == index_.end()) {
+    Order* const found = index_.find(id);
+    if (found == nullptr) {
         listener_.on_rejected(id, RejectReason::UnknownId);
         return;
     }
-    const Qty left = it->second->qty;
-    remove(it);
+    const Qty left = found->qty;
+    remove(*found);
     listener_.on_cancelled(id, left, CancelReason::User);
     debug_check();
 }
 
 void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed) {
-    const auto it = index_.find(id);
-    if (it == index_.end()) {
+    Order* const found = index_.find(id);
+    if (found == nullptr) {
         listener_.on_rejected(id, RejectReason::UnknownId);
         return;
     }
@@ -104,7 +104,7 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
         return;
     }
 
-    Order& o = *it->second;
+    Order& o = *found;
     const bool new_is_iceberg = new_disclosed > 0 && new_disclosed < new_qty;
     if (new_price == o.price && new_qty <= o.qty) {
         // Same price and not larger: update in place, keep the queue position. An
@@ -125,7 +125,7 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
     const bool keeps_slice = o.shown < o.qty && new_is_iceberg && new_disclosed == o.disclosed;
     Incoming in{id, o.side, false, new_price, new_qty, new_disclosed,
                 keeps_slice ? o.shown : new_disclosed};
-    remove(it);
+    remove(*found);
     listener_.on_modified(id, new_price, new_qty, false);
     match(in);
     if (in.qty > 0) {
@@ -143,8 +143,8 @@ void OrderBook::reset() noexcept {
 }
 
 Qty OrderBook::shown(OrderId id) const {
-    const auto it = index_.find(id);
-    return it == index_.end() ? 0 : it->second->shown;
+    const Order* found = index_.find(id);
+    return found == nullptr ? 0 : found->shown;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +204,7 @@ void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed,
     *order = Order{.id = id, .side = side, .price = price, .qty = qty, .disclosed = disclosed,
                    .shown = shown, .level = levels(side).try_emplace(price).first};
     link_back(*order);
-    index_.emplace(id, order);
+    index_.insert(id, order);
 }
 
 // Appends an order at the tail of its level's queue: the newest at a price is served
@@ -246,14 +246,13 @@ void OrderBook::unlink(Order& o) noexcept {
 
 // Removes a resting order completely: queue, empty level, index and pool slot. O(1):
 // erasing a map element through an iterator needs no search.
-void OrderBook::remove(Index::iterator it) {
-    Order* o = it->second;
-    unlink(*o);
-    if (o->level->second.head == nullptr) {
-        levels(o->side).erase(o->level);
+void OrderBook::remove(Order& o) {
+    unlink(o);
+    if (o.level->second.head == nullptr) {
+        levels(o.side).erase(o.level);
     }
-    index_.erase(it);
-    pool_.release(o); // `o` is a free slot after this line
+    index_.erase(o.id);
+    pool_.release(&o); // `o` is a free slot after this line
 }
 
 // ---------------------------------------------------------------------------
@@ -288,19 +287,19 @@ OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price p
 }
 
 OrderBook::OracleResult OrderBook::reduce_resting(OrderId id, Qty qty) {
-    const auto it = index_.find(id);
-    if (it == index_.end()) {
+    Order* const found = index_.find(id);
+    if (found == nullptr) {
         return OracleResult::UnknownId;
     }
     if (qty <= 0) {
         return OracleResult::NonPositiveQty;
     }
-    Order& o = *it->second;
+    Order& o = *found;
     if (qty > o.qty) {
         return OracleResult::ExceedsQty;
     }
     if (qty == o.qty) {
-        remove(it);
+        remove(*found);
     } else {
         o.qty -= qty;
         o.level->second.total_qty -= qty;
@@ -311,21 +310,21 @@ OrderBook::OracleResult OrderBook::reduce_resting(OrderId id, Qty qty) {
 }
 
 OrderBook::OracleResult OrderBook::remove_resting(OrderId id) {
-    const auto it = index_.find(id);
-    if (it == index_.end()) {
+    Order* const found = index_.find(id);
+    if (found == nullptr) {
         return OracleResult::UnknownId;
     }
-    remove(it);
+    remove(*found);
     debug_check();
     return OracleResult::Ok;
 }
 
 std::optional<RestingOrder> OrderBook::find(OrderId id) const {
-    const auto it = index_.find(id);
-    if (it == index_.end()) {
+    Order* const found = index_.find(id);
+    if (found == nullptr) {
         return std::nullopt;
     }
-    const Order& o = *it->second;
+    const Order& o = *found;
     return RestingOrder{o.side, o.price, o.id, o.qty};
 }
 
@@ -413,8 +412,7 @@ bool OrderBook::check_invariants(std::string* why) const {
                 if (prev != nullptr && prev->seq >= o->seq) {
                     return fail(at() + ": queue not in entry order (FIFO broken)");
                 }
-                const auto found = index_.find(o->id);
-                if (found == index_.end() || found->second != o) {
+                if (index_.find(o->id) != o) {
                     return fail(at() + ": missing from the index");
                 }
                 total += o->qty;
