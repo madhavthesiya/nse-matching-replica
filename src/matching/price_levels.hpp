@@ -47,7 +47,7 @@ template <class OrderT>
 class PriceLevels {
 public:
     using Level = PriceLevel<OrderT>;
-    static constexpr std::size_t kScan = 8; // levels scanned from the best before a binary search
+    static constexpr std::size_t kScan = 32; // levels scanned from the best before a binary search
 
     explicit PriceLevels(Side side) noexcept : side_(side) {}
     PriceLevels(const PriceLevels&) = delete;
