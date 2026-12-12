@@ -12,8 +12,11 @@
 // the best price: adding or removing a level there moves almost nothing, and the
 // matching loop takes levels off the back.
 //
-// Lookup by price is a binary search on keys_, which holds nothing but the keys,
-// so the search touches few cache lines. Replaces std::map, whose every level was a
+// Lookup by price scans keys_ from the best price backwards (change 3b): most
+// lookups land at or near the best, so the scan is a few steps whose branch the CPU
+// predicts, where a binary search takes log2(levels) steps that are each a coin flip
+// (branch mispredicts rose from 7.6 to 9.4 per event with it). keys_ holds nothing
+// but the keys, so the scan reads consecutive memory. Replaces std::map, whose every level was a
 // separate heap node (a pointer chase per step, and a rebalance per insert/erase).
 // clear() keeps all memory: a reused side allocates only when it grows past its
 // largest size so far.
@@ -104,9 +107,14 @@ private:
         return side_ == Side::Buy ? static_cast<std::int64_t>(price) : -static_cast<std::int64_t>(price);
     }
 
-    // The first position whose key is not less than `k`.
+    // The first position whose key is not less than `k` (std::lower_bound's answer),
+    // found by scanning from the back, where the best price is.
     std::size_t position(std::int64_t k) const noexcept {
-        return static_cast<std::size_t>(std::lower_bound(keys_.begin(), keys_.end(), k) - keys_.begin());
+        std::size_t i = keys_.size();
+        while (i > 0 && keys_[i - 1] >= k) {
+            --i;
+        }
+        return i;
     }
 
     Side side_;

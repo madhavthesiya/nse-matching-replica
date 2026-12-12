@@ -244,7 +244,7 @@ void OrderBook::unlink(Order& o) noexcept {
 }
 
 // Removes a resting order completely: queue, empty level, index and pool slot.
-// Erasing an empty level is a binary search, or O(1) for the best level.
+// Erasing an empty level scans from the best price (O(1) for the best level).
 void OrderBook::remove(Order& o) {
     unlink(o);
     if (o.level->head == nullptr) {
