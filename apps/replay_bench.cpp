@@ -192,13 +192,13 @@ void throughput(const EngineLog& log, const Workload& w, int runs, int passes) {
     const Pass cold = throughput_pass(books, w);
     std::vector<double> run_medians;
     std::vector<double> all;
-    std::size_t max_allocations = cold.allocations;
+    std::size_t warm_allocations = 0; // worst pass after the first
     for (int r = 0; r < runs; ++r) {
         std::vector<double> ns;
         for (int p = 0; p < passes; ++p) {
             const Pass x = throughput_pass(books, w);
             ns.push_back(x.ns);
-            max_allocations = std::max(max_allocations, x.allocations);
+            warm_allocations = std::max(warm_allocations, x.allocations);
         }
         run_medians.push_back(median(ns));
         all.insert(all.end(), ns.begin(), ns.end());
@@ -213,8 +213,11 @@ void throughput(const EngineLog& log, const Workload& w, int runs, int passes) {
     std::printf("  fastest / slowest pass             %8.1f .. %.1f\n", per_event(*std::min_element(all.begin(), all.end())),
                 per_event(*std::max_element(all.begin(), all.end())));
     std::printf("  median pass, total                 %8.2f ms\n", median(run_medians) / 1e6);
+    const std::size_t max_allocations = std::max(cold.allocations, warm_allocations);
     std::printf("  heap allocations in a pass         %8zu (%.2f per event, worst pass)\n", max_allocations,
                 static_cast<double>(max_allocations) / static_cast<double>(w.events.size()));
+    std::printf("    first pass / worst later pass    %8zu / %zu (the first grows the books' memory)\n",
+                cold.allocations, warm_allocations);
 }
 
 // ------------------------------------------------------------------ latency

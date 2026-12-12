@@ -81,15 +81,19 @@ run)
     echo "- throughput: each round runs every revision once (20 passes) in a rotated order;"
     echo "  ns/event = median, over the rounds, of the median pass in each round"
     echo "- latency: one run of 20 passes per revision, after the rounds; warm = passes 2..20"
+    echo "- allocs c/w: heap allocations in the first pass / the worst later pass (older revisions:"
+    echo "  one number, the worst pass)"
     echo
     echo "## Summary"
-    printf "%-12s %9s %17s %11s %7s %7s %7s %9s  %s\n" revision "ns/event" "round range" "allocs/pass" p50 p99 p99.9 "cold p99" subject
+    printf "%-12s %9s %17s %11s %7s %7s %7s %9s  %s\n" revision "ns/event" "round range" "allocs c/w" p50 p99 p99.9 "cold p99" subject
     for sha in "${shas[@]}"; do
       if grep -h "^check:" "$raw/$sha".* | grep -qv PASS; then echo "$sha: CHECK FAILED" ; fi
       vals=$(awk "/median pass, [0-9]+ runs/ {print \$NF}" "$raw/$sha".t*)
       med=$(echo "$vals" | median)
       lo=$(echo "$vals" | sort -g | head -1); hi=$(echo "$vals" | sort -g | tail -1)
-      allocs=$(awk "/heap allocations in a pass/ {gsub(/\\(/, \"\", \$6); print \$6}" "$raw/$sha.t0")
+      allocs=$(awk "/heap allocations in a pass/ {print \$6}" "$raw/$sha.t0")
+      split=$(awk "/first pass \\/ worst later pass/ {print \$7 \"/\" \$9}" "$raw/$sha.t0")
+      [[ -n $split ]] && allocs=$split # first pass / worst warm pass
       warm=$(awk "/warm:/ {w=1} w && /all events/ {print \$4, \$6, \$7; exit}" "$raw/$sha.lat")
       cold=$(awk "/cold:/ {c=1} c && /all events/ {print \$6; exit}" "$raw/$sha.lat")
       printf "%-12s %9s %17s %11s %7s %7s %7s %9s  %s\n" "$sha" "$med" "$lo .. $hi" "$allocs" $warm "$cold" "$(git log -1 --format=%s "$sha" | cut -c1-50)"
