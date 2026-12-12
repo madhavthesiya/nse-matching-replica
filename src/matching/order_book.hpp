@@ -53,6 +53,10 @@ public:
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     bool contains(OrderId id) const { return index_.contains(id); }
+    // A hint (Stage 3, change 6): starts loading the memory a command for `id` will
+    // look up first, so a caller that already knows its next command can overlap
+    // that wait with the current one. Changes nothing in the book.
+    void prefetch(OrderId id) const noexcept { index_.prefetch(id); }
     std::size_t order_count() const { return index_.size(); }
     // What a resting order shows now (its whole quantity unless it is an iceberg); 0 if
     // it isn't resting.

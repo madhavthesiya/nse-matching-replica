@@ -113,3 +113,16 @@ TEST_CASE("order index: after clear, refilling to the old size allocates nothing
     CHECK(allocations == 0);
     CHECK(index.capacity() == capacity);
 }
+
+TEST_CASE("order index: prefetch is only a hint", "[order_index]") {
+    OrderIndex<Item> index;
+    index.prefetch(42); // empty table: nothing to touch
+    Item a{1};
+    index.insert(1, &a);
+    for (std::uint64_t id = 0; id < 100; ++id) {
+        index.prefetch(id);
+    }
+    CHECK(index.size() == 1);
+    CHECK(index.find(1) == &a);
+    CHECK(index.find(42) == nullptr);
+}

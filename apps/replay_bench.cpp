@@ -146,9 +146,35 @@ public:
         case Op::EndEvent: break;
         }
     }
+    // In a burst the next message has already arrived while this one is processed:
+    // start loading what it will look up first (Stage 3, change 6), skipping the
+    // end-of-event marker between them.
     void apply(const std::vector<EngineCommand>& commands, std::size_t begin, std::size_t end) {
         for (std::size_t i = begin; i < end; ++i) {
+            std::size_t next = i + 1;
+            if (next < commands.size() && commands[next].op == Op::EndEvent) {
+                ++next;
+            }
+            if (next < commands.size()) {
+                prefetch(commands[next]);
+            }
             apply(commands[i]);
+        }
+    }
+
+    void prefetch(const EngineCommand& c) const noexcept {
+        const Book* book = books_[c.symbol].get();
+        if (book == nullptr) {
+            return;
+        }
+        switch (c.op) {
+        case Op::Add: book->prefetch(c.order.id); break;
+        case Op::Modify:
+        case Op::Cancel:
+        case Op::RemoveResting:
+        case Op::InsertResting: book->prefetch(c.id); break;
+        case Op::ResetBook:
+        case Op::EndEvent: break;
         }
     }
     void apply(const std::vector<EngineCommand>& commands) { apply(commands, 0, commands.size()); }

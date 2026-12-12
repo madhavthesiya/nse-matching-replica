@@ -48,6 +48,14 @@ public:
         }
     }
 
+    // Asks the CPU to start loading the slot where a lookup of `id` begins (a hint:
+    // no effect on the table). Lets a caller overlap the memory wait with other work.
+    void prefetch(std::uint64_t id) const noexcept {
+        if (!slots_.empty()) {
+            __builtin_prefetch(&slots_[home(id)]);
+        }
+    }
+
     // Adds `id`, which must not be present, with a non-null pointer.
     void insert(std::uint64_t id, T* value) {
         if (2 * (size_ + 1) > slots_.size()) {
