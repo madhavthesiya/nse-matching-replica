@@ -1,0 +1,186 @@
+# bench_compare: engine-only replay of the 09:15:00-09:15:12 burst, 6 entries, 5 rounds
+# Build: one git worktree per revision; REV = release preset (-O2 -g), REV:PRESET = that
+# CMake preset of the revision (see its CMakePresets.json).
+
+## Machine
+{
+  "timestamp_utc": "2026-12-12T19:57:03Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Conditions
+- pinned with taskset -c 2 (a WSL2 virtual CPU; Hyper-V may still move it between P and E cores)
+- load average before: 0.14 2.83 3.80; after: 0.63 2.54 3.65
+- throughput: each round runs every entry once (20 passes) in a rotated order;
+  ns/event = median, over the rounds, of the median pass in each round
+- latency: 5 runs x 20 passes per entry, after the rounds; warm = every pass but the first
+- allocs c/w: heap allocations in the first pass / the worst later pass (older revisions:
+  one number, the worst pass)
+
+## Summary
+entry                       ns/event       round range  allocs c/w     p50     p99   p99.9  cold p99  subject
+1d57427632d9                   232.9    230.3 .. 239.9      300068     201     951    5213      1313  Stage 3 measurement: TSC timer, latency histogram,
+30e3b74b1d0e                   112.5    111.5 .. 115.4      3444/0     121     460     921       533  Stage 3 change 0 setup: flag presets, and bench_co
+1484ea7720ce                   115.9    112.6 .. 119.3      3444/0     121     465     900       585  Stage 3 change 4: the order book is a template on 
+22afbf52ac1c                   105.7    100.2 .. 106.6      3444/0     107     403     807       491  Change 6 fix: GCC had deleted every prefetch; forc
+22afbf52ac1c:release           101.9     98.2 .. 108.7      3444/0     107     413     826       485  Change 6 fix: GCC had deleted every prefetch; forc
+22afbf52ac1c:release-o3        100.9     94.0 .. 103.4      3444/0     106     402     836       506  Change 6 fix: GCC had deleted every prefetch; forc
+
+## 1d57427632d9: Stage 3 measurement: TSC timer, latency histogram, allocation counter, engine log
+round medians (ns/event): 230.3 232.4 234.1 239.9 232.9 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.094 GHz; a start/stop pair costs 38 ticks (12 ns) at best, 42 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     199     527    1313    5544     298   236845
+  entry, no trade       55658     269     672    1613   11749     394   169922
+  entry that traded      6740     253     724    3020   14728     418   124490
+  modify                61059     186     362     755    1696     231   236845
+  cancel                13884     111     248     646    1365     145    11465
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     201     486     951    5213     277  1052522
+  entry, no trade     5510142     253     589    1034    9681     346  1052522
+  entry that traded    667260     225     656    2627   11749     373   265224
+  modify              6044841     194     362     713    1427     231   817315
+  cancel              1374516     115     261     584    1055     152   799190
+
+## 30e3b74b1d0e: Stage 3 change 0 setup: flag presets, and bench_compare takes REV:PRESET
+round medians (ns/event): 111.5 112.5 115.4 111.9 114.4 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.091 GHz; a start/stop pair costs 38 ticks (12 ns) at best, 42 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     121     253     533    6790     170   107777
+  entry, no trade       55658     143     290     735   13580     218   107777
+  entry that traded      6740     164     352     993    6293     209    14477
+  modify                61059     117     214     409     745     136    23262
+  cancel                13884      89     191     398     610     110     9757
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     121     251     460     921     149   906546
+  entry, no trade     5510142     142     277     455     735     163   906546
+  entry that traded    667260     158     341     942    3850     199   292763
+  modify              6044841     117     217     419     735     139   835374
+  cancel              1374516      90     196     403     652     114   440378
+
+## 1484ea7720ce: Stage 3 change 4: the order book is a template on its listener type
+round medians (ns/event): 112.6 117.0 113.4 115.9 119.3 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.091 GHz; a start/stop pair costs 38 ticks (12 ns) at best, 56 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     126     271     585    6210     178   117465
+  entry, no trade       55658     160     313     797   12752     233   117465
+  entry that traded      6740     178     388    1035    4471     227    14299
+  modify                61059     115     220     450     848     137    30544
+  cancel                13884      89     202     471     735     113     5368
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     121     253     465     900     149  1912434
+  entry, no trade     5510142     146     282     465     735     165  1912434
+  entry that traded    667260     158     341     921    3726     198   295816
+  modify              6044841     116     217     419     745     137   811386
+  cancel              1374516      89     196     403     647     114   370611
+
+## 22afbf52ac1c: Change 6 fix: GCC had deleted every prefetch; force the wrappers inline
+round medians (ns/event): 103.1 106.6 105.7 100.2 106.5 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.091 GHz; a start/stop pair costs 38 ticks (12 ns) at best, 42 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     103     217     491    6624     154   158512
+  entry, no trade       55658     107     261     724   15237     197   158512
+  entry that traded      6740     108     323     900    4223     180    64819
+  modify                61059     107     183     346     869     126    72247
+  cancel                13884      75     146     326     559      93    32170
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     107     212     403     807     130   944592
+  entry, no trade     5510142     110     240     409     631     137   786898
+  entry that traded    667260     106     305     869    3519     166   276977
+  modify              6044841     111     194     357     616     128   944592
+  cancel              1374516      79     150     310     497      95   251926
+
+## 22afbf52ac1c:release: Change 6 fix: GCC had deleted every prefetch; force the wrappers inline
+round medians (ns/event): 98.2 101.9 100.2 108.7 103.2 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.099 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     106     224     485    6112     152   106778
+  entry, no trade       55658     109     266     712   12886     193   106778
+  entry that traded      6740     108     335     950    3634     172     7197
+  modify                61059     109     191     351     640     127    77562
+  cancel                13884      79     161     317     469      94      709
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     107     217     413     826     132   621896
+  entry, no trade     5510142     111     245     418     661     139   490869
+  entry that traded    667260     107     312     877    3428     168   145888
+  modify              6044841     111     196     361     624     129   621896
+  cancel              1374516      80     151     315     506      96   300862
+
+## 22afbf52ac1c:release-o3: Change 6 fix: GCC had deleted every prefetch; force the wrappers inline
+round medians (ns/event): 94.0 103.4 95.7 100.9 101.4 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.099 GHz; a start/stop pair costs 42 ticks (14 ns) at best, 46 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     116     235     506    7021     165   110852
+  entry, no trade       55658     120     271     753   14868     209   110852
+  entry that traded      6740     120     361    1043    3965     188     7520
+  modify                61059     120     209     366     733     137    36300
+  cancel                13884      89     167     328     526     104     5828
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     106     211     402     836     129   899789
+  entry, no trade     5510142     109     237     408     630     136   899789
+  entry that traded    667260     108     312     939    3841     172   295248
+  modify              6044841     108     193     351     609     126   874829
+  cancel              1374516      80     153     312     495      96   139008
