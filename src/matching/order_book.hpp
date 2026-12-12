@@ -5,11 +5,12 @@
 //
 // Layout (Stage 1; Stage 3 replaces the containers and measures the gain):
 //
-//   bids_ / asks_   std::map<Price, Level>, best price at begin() on both sides
-//   Level           total quantity, order count, head/tail of a doubly linked queue
+//   bids_ / asks_   PriceLevels (price_levels.hpp): a sorted array per side, best
+//                   price at the back, levels kept in a pool so they never move
+//   Level           price, total quantity, order count, head/tail of a doubly linked queue
 //   Order           lives in the book's pool_ (no allocation per order once the pool
 //                   has grown); carries its own prev/next links (an "intrusive"
-//                   list) and an iterator to the level it rests in
+//                   list) and a pointer to the level it rests in
 //   index_          OrderId -> Order*, an open-addressing hash table (order_index.hpp),
 //                   so cancel and modify find an order in O(1)
 //
@@ -20,10 +21,10 @@
 #include "matching/api.hpp"
 #include "matching/order_index.hpp"
 #include "matching/pool.hpp"
+#include "matching/price_levels.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -94,22 +95,8 @@ private:
     friend struct OrderBookTestAccess; // lets tests corrupt a book to test check_invariants
 
     struct Order;
-
-    struct Level {
-        Qty total_qty = 0;
-        std::uint32_t count = 0;
-        Order* head = nullptr; // oldest order: matched first
-        Order* tail = nullptr; // newest order: new arrivals go here
-    };
-
-    // One comparator type for both sides, so bids and asks are the same map type and an
-    // order can store an iterator into either. Bids sort descending, asks ascending,
-    // which puts the best price at begin() on both sides.
-    struct PriceOrder {
-        bool descending = false;
-        bool operator()(Price a, Price b) const noexcept { return descending ? a > b : a < b; }
-    };
-    using LevelMap = std::map<Price, Level, PriceOrder>;
+    using Levels = PriceLevels<Order>;
+    using Level = Levels::Level;
 
     struct Order {
         OrderId id = 0;
@@ -121,11 +108,11 @@ private:
         Seq seq = 0; // place in the queue; only used by check_invariants to verify FIFO order
         Order* prev = nullptr;
         Order* next = nullptr; // also the pool's free-list link while the slot is free
-        LevelMap::iterator level; // lets cancel erase an empty level without a search
+        Level* level = nullptr; // lets cancel reach its level without a search
     };
 
-    LevelMap& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
-    const LevelMap& levels(Side side) const noexcept {
+    Levels& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
+    const Levels& levels(Side side) const noexcept {
         return side == Side::Buy ? bids_ : asks_;
     }
 
@@ -151,10 +138,10 @@ private:
     Listener& listener_;
     Price tick_;
     Seq next_seq_ = 0;
-    LevelMap bids_{PriceOrder{true}};
-    LevelMap asks_{PriceOrder{false}};
+    Levels bids_{Side::Buy};
+    Levels asks_{Side::Sell};
     OrderIndex<Order> index_;
-    FreeListPool<Order> pool_; // owns every Order; declared last, so it outlives nothing
+    FreeListPool<Order> pool_; // owns every Order (nothing reads an Order while the book is destroyed)
 };
 
 } // namespace nse

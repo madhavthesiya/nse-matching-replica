@@ -109,7 +109,7 @@ void OrderBook::modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclos
     if (new_price == o.price && new_qty <= o.qty) {
         // Same price and not larger: update in place, keep the queue position. An
         // iceberg keeps its current slice, cut down to the new disclosed size.
-        o.level->second.total_qty -= o.qty - new_qty;
+        o.level->total_qty -= o.qty - new_qty;
         o.qty = new_qty;
         o.disclosed = new_disclosed;
         o.shown = new_is_iceberg ? std::min(o.shown, new_disclosed) : new_qty;
@@ -160,14 +160,13 @@ Qty OrderBook::shown(OrderId id) const {
 // A fill that uses up a slice shows a full new one at the back of the queue. The
 // incoming order's own slice is used up by its fills the same way.
 void OrderBook::match(Incoming& in) {
-    LevelMap& book = levels(opposite(in.side));
+    Levels& book = levels(opposite(in.side));
     while (in.qty > 0 && !book.empty()) {
-        const auto level_it = book.begin(); // best price on either side
-        const Price level_price = level_it->first;
+        Level& level = book.best();
+        const Price level_price = level.price;
         if (!in.is_market && !crosses(in.side, in.limit, level_price)) {
             break;
         }
-        Level& level = level_it->second;
         while (in.qty > 0 && level.head != nullptr) {
             Order* resting = level.head;
             const Qty available = level.count == 1 ? resting->qty : resting->shown;
@@ -194,7 +193,7 @@ void OrderBook::match(Incoming& in) {
             }
         }
         if (level.head == nullptr) {
-            book.erase(level_it); // only after we are done using `level`
+            book.pop_best(); // only after we are done using `level`
         }
     }
 }
@@ -202,7 +201,7 @@ void OrderBook::match(Incoming& in) {
 void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown) {
     Order* order = pool_.allocate();
     *order = Order{.id = id, .side = side, .price = price, .qty = qty, .disclosed = disclosed,
-                   .shown = shown, .level = levels(side).try_emplace(price).first};
+                   .shown = shown, .level = &levels(side).find_or_add(price)};
     link_back(*order);
     index_.insert(id, order);
 }
@@ -210,7 +209,7 @@ void OrderBook::rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed,
 // Appends an order at the tail of its level's queue: the newest at a price is served
 // last. A new sequence number keeps the queue in increasing order for check_invariants.
 void OrderBook::link_back(Order& o) noexcept {
-    Level& level = o.level->second;
+    Level& level = *o.level;
     o.seq = next_seq_++;
     o.prev = level.tail;
     o.next = nullptr;
@@ -224,10 +223,10 @@ void OrderBook::link_back(Order& o) noexcept {
     level.total_qty += o.qty;
 }
 
-// Takes an order out of its level's queue in O(1). Leaves the level in the map
+// Takes an order out of its level's queue in O(1). Leaves the level in the book
 // (even if now empty) and the order in the index: callers decide what happens next.
 void OrderBook::unlink(Order& o) noexcept {
-    Level& level = o.level->second;
+    Level& level = *o.level;
     if (o.prev != nullptr) {
         o.prev->next = o.next;
     } else {
@@ -244,12 +243,12 @@ void OrderBook::unlink(Order& o) noexcept {
     level.total_qty -= o.qty;
 }
 
-// Removes a resting order completely: queue, empty level, index and pool slot. O(1):
-// erasing a map element through an iterator needs no search.
+// Removes a resting order completely: queue, empty level, index and pool slot.
+// Erasing an empty level is a binary search, or O(1) for the best level.
 void OrderBook::remove(Order& o) {
     unlink(o);
-    if (o.level->second.head == nullptr) {
-        levels(o.side).erase(o.level);
+    if (o.level->head == nullptr) {
+        levels(o.side).erase(*o.level);
     }
     index_.erase(o.id);
     pool_.release(&o); // `o` is a free slot after this line
@@ -273,8 +272,8 @@ OrderBook::OracleResult OrderBook::insert_resting(OrderId id, Side side, Price p
     if (index_.contains(id)) {
         return OracleResult::DuplicateId;
     }
-    const LevelMap& opposite_side = levels(opposite(side));
-    if (!opposite_side.empty() && crosses(side, price, opposite_side.begin()->first)) {
+    const Levels& opposite_side = levels(opposite(side));
+    if (!opposite_side.empty() && crosses(side, price, opposite_side.best().price)) {
         return OracleResult::WouldCross;
     }
     const Qty full = iceberg::shown(disclosed, qty);
@@ -302,7 +301,7 @@ OrderBook::OracleResult OrderBook::reduce_resting(OrderId id, Qty qty) {
         remove(*found);
     } else {
         o.qty -= qty;
-        o.level->second.total_qty -= qty;
+        o.level->total_qty -= qty;
         o.shown = o.disclosed == 0 ? o.qty : std::min(o.shown, o.qty);
     }
     debug_check();
@@ -336,23 +335,24 @@ std::optional<Price> OrderBook::best_bid() const {
     if (bids_.empty()) {
         return std::nullopt;
     }
-    return bids_.begin()->first;
+    return bids_.best().price;
 }
 
 std::optional<Price> OrderBook::best_ask() const {
     if (asks_.empty()) {
         return std::nullopt;
     }
-    return asks_.begin()->first;
+    return asks_.best().price;
 }
 
 std::vector<RestingOrder> OrderBook::snapshot() const {
     std::vector<RestingOrder> out;
     out.reserve(index_.size());
-    for (const LevelMap* book : {&bids_, &asks_}) {
-        for (const auto& [price, level] : *book) {
+    for (const Levels* book : {&bids_, &asks_}) {
+        for (std::size_t i = 0; i < book->size(); ++i) {
+            const Level& level = book->level(i);
             for (const Order* o = level.head; o != nullptr; o = o->next) {
-                out.push_back(RestingOrder{o->side, price, o->id, o->qty});
+                out.push_back(RestingOrder{o->side, level.price, o->id, o->qty});
             }
         }
     }
@@ -375,11 +375,19 @@ bool OrderBook::check_invariants(std::string* why) const {
     // debug builds, so the passing path must stay cheap.
     std::size_t orders_seen = 0;
     for (const Side side : {Side::Buy, Side::Sell}) {
-        const LevelMap& book = levels(side);
-        for (auto it = book.begin(); it != book.end(); ++it) {
-            const Price price = it->first;
-            const Level& level = it->second;
+        const Levels& book = levels(side);
+        for (std::size_t i = 0; i < book.size(); ++i) {
+            const Level& level = book.level(i);
+            const Price price = level.price;
             const auto where = [&] { return to_string(side) + " level " + std::to_string(price); };
+            // Best first: each level strictly worse than the one before it.
+            if (i > 0 && (side == Side::Buy ? book.level(i - 1).price <= price
+                                            : book.level(i - 1).price >= price)) {
+                return fail(where() + ": levels out of price order");
+            }
+            if (book.find(price) != &level) {
+                return fail(where() + ": not found by its own price");
+            }
             if (level.head == nullptr || level.count == 0) {
                 return fail(where() + ": empty level left in the book");
             }
@@ -394,8 +402,8 @@ bool OrderBook::check_invariants(std::string* why) const {
                 if (o->side != side || o->price != price) {
                     return fail(at() + ": side or price differs from its level");
                 }
-                if (o->level != it) {
-                    return fail(at() + ": level iterator points elsewhere");
+                if (o->level != &level) {
+                    return fail(at() + ": level pointer points elsewhere");
                 }
                 if (o->qty <= 0) {
                     return fail(at() + ": non-positive quantity");
@@ -437,9 +445,9 @@ bool OrderBook::check_invariants(std::string* why) const {
         return fail("index has " + std::to_string(index_.size()) + " orders but the book has " +
                     std::to_string(orders_seen));
     }
-    if (!bids_.empty() && !asks_.empty() && bids_.begin()->first >= asks_.begin()->first) {
-        return fail("book is crossed: best bid " + std::to_string(bids_.begin()->first) +
-                    " >= best ask " + std::to_string(asks_.begin()->first));
+    if (!bids_.empty() && !asks_.empty() && bids_.best().price >= asks_.best().price) {
+        return fail("book is crossed: best bid " + std::to_string(bids_.best().price) +
+                    " >= best ask " + std::to_string(asks_.best().price));
     }
     return true;
 }
