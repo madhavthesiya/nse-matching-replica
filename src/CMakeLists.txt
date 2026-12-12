@@ -51,6 +51,13 @@ add_library(nse_mtbt
 target_include_directories(nse_mtbt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nse_mtbt PUBLIC nse_core PRIVATE nse_warnings)
 
+# feed: the receiver's book (BookBuilder) and the engine-run -> MTBT feed builder (Stage 4).
+add_library(nse_feed
+  feed/book_builder.cpp
+  feed/feed_builder.cpp)
+target_include_directories(nse_feed PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nse_feed PUBLIC nse_mtbt nse_matching nse_replay PRIVATE nse_warnings)
+
 # Stage 3 measuring tools. Linking this replaces the program's global operator new/delete
 # (timing/alloc_counter.hpp).
 add_library(nse_timing
