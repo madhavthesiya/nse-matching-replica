@@ -5,44 +5,58 @@
 //
 // Layout (Stage 1; Stage 3 replaces the containers and measures the gain):
 //
-//   bids_ / asks_   std::map<Price, Level>, best price at begin() on both sides
-//   Level           total quantity, order count, head/tail of a doubly linked queue
-//   Order           lives on the heap; carries its own prev/next links (an
-//                   "intrusive" list) and an iterator to the level it rests in
-//   index_          OrderId -> Order, so cancel and modify find an order in O(1)
+//   bids_ / asks_   PriceLevels (price_levels.hpp): a sorted array per side, best
+//                   price at the back, levels kept in a pool so they never move
+//   Level           price, total quantity, order count, head/tail of a doubly linked queue
+//   Order           lives in the book's pool_ (no allocation per order once the pool
+//                   has grown); carries its own prev/next links (an "intrusive"
+//                   list) and a pointer to the level it rests in
+//   index_          OrderId -> Order*, an open-addressing hash table (order_index.hpp),
+//                   so cancel and modify find an order in O(1)
 //
 //   asks_:  10005 -> [B 7] <-> [E 20]
 //           10010 -> [F 3]
 //   index_: B -> &B, E -> &E, F -> &F
 
 #include "matching/api.hpp"
+#include "matching/order_index.hpp"
+#include "matching/pool.hpp"
+#include "matching/price_levels.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
-#include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace nse {
 
-class OrderBook {
+// L is the listener type. OrderBook (below) uses the virtual Listener; code that
+// knows its listener's concrete type can use BasicOrderBook<ThatType> (with
+// order_book_impl.hpp) so every event is a direct call the compiler can inline.
+template <class L>
+class BasicOrderBook {
 public:
-    explicit OrderBook(Listener& listener, Price tick_size = 5);
+    explicit BasicOrderBook(L& listener, Price tick_size = 5);
 
-    OrderBook(const OrderBook&) = delete;
-    OrderBook& operator=(const OrderBook&) = delete;
+    BasicOrderBook(const BasicOrderBook&) = delete;
+    BasicOrderBook& operator=(const BasicOrderBook&) = delete;
 
     void add(const NewOrder& order);
     void cancel(OrderId id);
     // NSE's modify carries the order's whole new state, disclosed quantity included.
     void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
+    // Empties the book (no listener events) and keeps the memory it has grown, so a
+    // book that is reused does not allocate again. Same tick size and listener.
+    void reset() noexcept;
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
     bool contains(OrderId id) const { return index_.contains(id); }
+    // A hint (Stage 3, change 6): starts loading the memory a command for `id` will
+    // look up first, so a caller that already knows its next command can overlap
+    // that wait with the current one. Changes nothing in the book.
+    [[gnu::always_inline]] void prefetch(OrderId id) const noexcept { index_.prefetch(id); } // see OrderIndex::prefetch
     std::size_t order_count() const { return index_.size(); }
     // What a resting order shows now (its whole quantity unless it is an iceberg); 0 if
     // it isn't resting.
@@ -89,40 +103,26 @@ private:
     friend struct OrderBookTestAccess; // lets tests corrupt a book to test check_invariants
 
     struct Order;
+    using Levels = PriceLevels<Order>;
+    using Level = Levels::Level;
 
-    struct Level {
-        Qty total_qty = 0;
-        std::uint32_t count = 0;
-        Order* head = nullptr; // oldest order: matched first
-        Order* tail = nullptr; // newest order: new arrivals go here
-    };
-
-    // One comparator type for both sides, so bids and asks are the same map type and an
-    // order can store an iterator into either. Bids sort descending, asks ascending,
-    // which puts the best price at begin() on both sides.
-    struct PriceOrder {
-        bool descending = false;
-        bool operator()(Price a, Price b) const noexcept { return descending ? a > b : a < b; }
-    };
-    using LevelMap = std::map<Price, Level, PriceOrder>;
-
-    struct Order {
+    // Exactly one 64-byte cache line, aligned to one (change 5): matching touches a
+    // single line per resting order. Its price and side are its level's, read through
+    // `level`, so an order cannot disagree with the level it rests in.
+    struct alignas(64) Order {
         OrderId id = 0;
-        Side side = Side::Buy;
-        Price price = 0;
         Qty qty = 0; // remaining quantity
         Qty disclosed = 0; // iceberg slice size; 0 = not an iceberg
         Qty shown = 0;     // what it shows now: qty, or the current slice of an iceberg
         Seq seq = 0; // place in the queue; only used by check_invariants to verify FIFO order
         Order* prev = nullptr;
-        Order* next = nullptr;
-        LevelMap::iterator level; // lets cancel erase an empty level without a search
+        Order* next = nullptr; // also the pool's free-list link while the slot is free
+        Level* level = nullptr; // its price and side; lets cancel reach it without a search
     };
+    static_assert(sizeof(Order) == 64, "an Order is one cache line");
 
-    using Index = std::unordered_map<OrderId, std::unique_ptr<Order>>;
-
-    LevelMap& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
-    const LevelMap& levels(Side side) const noexcept {
+    Levels& levels(Side side) noexcept { return side == Side::Buy ? bids_ : asks_; }
+    const Levels& levels(Side side) const noexcept {
         return side == Side::Buy ? bids_ : asks_;
     }
 
@@ -142,15 +142,19 @@ private:
     void rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown);
     void link_back(Order& order) noexcept;
     void unlink(Order& order) noexcept;
-    void remove(Index::iterator it);
+    void remove(Order& order);
     void debug_check() const;
 
-    Listener& listener_;
+    L& listener_;
     Price tick_;
     Seq next_seq_ = 0;
-    LevelMap bids_{PriceOrder{true}};
-    LevelMap asks_{PriceOrder{false}};
-    Index index_;
+    Levels bids_{Side::Buy};
+    Levels asks_{Side::Sell};
+    OrderIndex<Order> index_;
+    FreeListPool<Order> pool_; // owns every Order (nothing reads an Order while the book is destroyed)
 };
+
+using OrderBook = BasicOrderBook<Listener>;
+extern template class BasicOrderBook<Listener>; // compiled once, in order_book.cpp
 
 } // namespace nse

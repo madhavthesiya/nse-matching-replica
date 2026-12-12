@@ -1,0 +1,109 @@
+# cachegrind: one engine pass of the 09:15:00-09:15:12 burst, 139797 order events
+# replay_bench says: cachegrind: one warm pass (the second) of 139797 order events, 15330 trades (divide cachegrind's totals by the events)
+# Revision 22afbf52ac1c: Change 6 fix: GCC had deleted every prefetch; force the wrappers inline
+# Simulated by valgrind-3.22.0 (not hardware counters; WSL2 has none).
+
+                                  total  per event
+instructions                   83470430      597.1
+data reads + writes            35007116      250.4
+L1 data misses                  1411091       10.1
+last-level data misses           528979        3.8
+branches                       12694117       90.8
+branch mispredicts              1110189        7.9
+
+## By file and by function (cg_annotate; columns Ir, D1mr, D1mw, DLmr, Bcm)
+-- File:function summary
+--------------------------------------------------------------------------------
+  Ir________________________ D1mr___________________ D1mw___________________ DLmr___________________ Bcm____________________  file:function
+
+< 23,142,555 (27.7%,  27.7%) 243,934 (19.4%,  19.4%) 115,458 (74.8%,  74.8%)  54,186 (11.8%,  11.8%) 137,017 (13.0%,  13.0%)  src/matching/order_book_impl.hpp:
+   5,991,264  (7.2%)          45,982  (3.7%)              87  (0.1%)           2,220  (0.5%)          86,187  (8.2%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+   5,501,026  (6.6%)          48,590  (3.9%)          70,886 (45.9%)          10,342  (2.2%)              30  (0.0%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+   4,696,674  (5.6%)          77,475  (6.2%)               0                   1,298  (0.3%)           9,255  (0.9%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::modify(unsigned long, long, long, long)
+   4,162,020  (5.0%)          59,085  (4.7%)               2  (0.0%)          39,512  (8.6%)             686  (0.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::add(nse::NewOrder const&)
+   1,415,405  (1.7%)               0                       0                       0                       8  (0.0%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+   1,332,164  (1.6%)          12,801  (1.0%)          44,483 (28.8%)             814  (0.2%)          40,780  (3.9%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::unlink(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&) [clone .isra.0]
+
+< 15,649,053 (18.7%,  46.5%) 182,171 (14.5%,  33.9%)  27,247 (17.6%,  92.4%)   5,416  (1.2%,  12.9%) 214,102 (20.4%,  33.4%)  src/matching/price_levels.hpp:
+  12,107,279 (14.5%)         129,004 (10.3%)          27,247 (17.6%)           4,818  (1.0%)         169,267 (16.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+   3,415,622  (4.1%)          25,941  (2.1%)               0                     100  (0.0%)          44,835  (4.3%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+     126,152  (0.2%)          27,226  (2.2%)               0                     498  (0.1%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+
+< 11,382,908 (13.6%,  60.1%) 268,731 (21.4%,  55.3%)       5  (0.0%,  92.4%) 268,730 (58.4%,  71.3%) 106,609 (10.1%,  43.5%)  apps/replay_bench.cpp:
+   5,856,265  (7.0%)               4  (0.0%)               1  (0.0%)               3  (0.0%)           2,719  (0.3%)            (anonymous namespace)::Books::apply(nse::replay::EngineCommand const&)
+   5,480,638  (6.6%)         268,727 (21.4%)               1  (0.0%)         268,727 (58.4%)         103,854  (9.9%)            (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+
+< 10,151,939 (12.2%,  72.3%) 238,483 (19.0%,  74.3%)     493  (0.3%,  92.7%) 117,836 (25.6%,  96.9%) 277,329 (26.4%,  69.9%)  src/matching/order_index.hpp:
+   2,729,643  (3.3%)          20,847  (1.7%)               0                   4,795  (1.0%)         102,196  (9.7%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+   2,631,260  (3.2%)          77,017  (6.1%)               0                  57,398 (12.5%)               2  (0.0%)            (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+   2,349,887  (2.8%)             184  (0.0%)               0                     178  (0.0%)          74,695  (7.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+   1,118,999  (1.3%)          44,931  (3.6%)               0                     797  (0.2%)          37,214  (3.5%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::modify(unsigned long, long, long, long)
+     724,062  (0.9%)          70,832  (5.6%)               0                  49,306 (10.7%)          41,516  (3.9%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::add(nse::NewOrder const&)
+     365,693  (0.4%)          12,002  (1.0%)               0                   4,638  (1.0%)          11,835  (1.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+     213,511  (0.3%)          12,143  (1.0%)               0                     724  (0.2%)           9,503  (0.9%)            (anonymous namespace)::Books::apply(nse::replay::EngineCommand const&)
+
+<  7,400,639  (8.9%,  81.1%)   6,179  (0.5%,  74.8%)       0  (0.0%,  92.7%)     146  (0.0%,  96.9%)       0  (0.0%,  69.9%)  /usr/include/c++/13/bits/stl_vector.h:
+   3,057,786  (3.7%)               2  (0.0%)               0                       1  (0.0%)               0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+   2,174,808  (2.6%)           4,989  (0.4%)               0                     133  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+   1,046,709  (1.3%)             991  (0.1%)               0                      10  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+     479,571  (0.6%)               0                       0                       0                       0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::modify(unsigned long, long, long, long)
+     424,096  (0.5%)               0                       0                       0                       0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::add(nse::NewOrder const&)
+     116,991  (0.1%)             196  (0.0%)               0                       2  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+      95,494  (0.1%)               0                       0                       0                       0                    (anonymous namespace)::Books::apply(nse::replay::EngineCommand const&)
+
+<  4,495,448  (5.4%,  86.5%) 106,679  (8.5%,  83.3%)   1,405  (0.9%,  93.6%)   6,707  (1.5%,  98.4%) 108,910 (10.4%,  80.2%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms
+
+<  2,801,355  (3.4%,  89.9%)  62,661  (5.0%,  88.2%)     147  (0.1%,  93.7%)   3,284  (0.7%,  99.1%) 124,776 (11.9%,  92.1%)  /usr/include/c++/13/bits/stl_algobase.h:
+   2,004,370  (2.4%)          52,570  (4.2%)               0                   3,246  (0.7%)         101,703  (9.7%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     765,725  (0.9%)          10,091  (0.8%)             147  (0.1%)              38  (0.0%)          23,073  (2.2%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+
+<  2,169,573  (2.6%,  92.5%)  71,020  (5.7%,  93.9%)       0  (0.0%,  93.7%)   2,490  (0.5%,  99.6%)  43,811  (4.2%,  96.2%)  src/matching/pool.hpp:
+   1,602,451  (1.9%)          63,554  (5.1%)               0                   2,435  (0.5%)          43,811  (4.2%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     507,698  (0.6%)           5,955  (0.5%)               0                      27  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+
+<  1,471,288  (1.8%,  94.2%)       0  (0.0%,  93.9%)       0  (0.0%,  93.7%)       0  (0.0%,  99.6%)   1,486  (0.1%,  96.4%)  /usr/include/c++/13/bits/vector.tcc:
+   1,097,044  (1.3%)               0                       0                       0                     856  (0.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     374,244  (0.4%)               0                       0                       0                     630  (0.1%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+
+<  1,330,269  (1.6%,  95.8%)  53,269  (4.2%,  98.1%)       0  (0.0%,  93.7%)   1,297  (0.3%,  99.9%)       0  (0.0%,  96.4%)  /usr/include/c++/13/bits/stl_iterator.h:
+     585,814  (0.7%)               0                       0                       0                       0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     341,453  (0.4%)           3,339  (0.3%)               0                      21  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+     275,606  (0.3%)          24,528  (2.0%)               0                     623  (0.1%)               0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+     126,543  (0.2%)          25,402  (2.0%)               0                     653  (0.1%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+
+<  1,253,479  (1.5%,  97.3%)       0  (0.0%,  98.1%)       0  (0.0%,  93.7%)       0  (0.0%,  99.9%)  17,291  (1.6%,  98.0%)  src/matching/order_book.hpp:
+     614,845  (0.7%)               0                       0                       0                       0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+     466,820  (0.6%)               0                       0                       0                       0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     171,814  (0.2%)               0                       0                       0                  17,291  (1.6%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::remove(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Order&)
+
+<    906,677  (1.1%,  98.4%)  16,416  (1.3%,  99.4%)       0  (0.0%,  93.7%)     137  (0.0%, 100.0%)       0  (0.0%,  98.0%)  /usr/include/c++/13/bits/unique_ptr.h:
+     556,126  (0.7%)          16,349  (1.3%)               0                      79  (0.0%)               0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+     198,323  (0.2%)              67  (0.0%)               0                      58  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+     152,228  (0.2%)               0                       0                       0                       0                    (anonymous namespace)::Books::apply(nse::replay::EngineCommand const&)
+
+<    654,836  (0.8%,  99.2%)       0  (0.0%,  99.4%)       0  (0.0%,  93.7%)       0  (0.0%, 100.0%)  20,683  (2.0%, 100.0%)  src/matching/api.hpp:
+     348,472  (0.4%)               0                       0                       0                   7,805  (0.7%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::modify(unsigned long, long, long, long)
+     293,822  (0.4%)               0                       0                       0                  12,627  (1.2%)            nse::BasicOrderBook<(anonymous namespace)::BenchListener>::add(nse::NewOrder const&)
+
+<    292,720  (0.4%,  99.6%)       3  (0.0%,  99.4%)       0  (0.0%,  93.7%)       1  (0.0%, 100.0%)       0  (0.0%, 100.0%)  ???:???
+
+<    243,020  (0.3%,  99.9%)   7,123  (0.6%, 100.0%)   9,667  (6.3%, 100.0%)     215  (0.0%, 100.0%)       0  (0.0%, 100.0%)  /usr/include/c++/13/bits/stl_construct.h:
+     235,170  (0.3%)           7,123  (0.6%)           9,667  (6.3%)             215  (0.0%)               0                    nse::BasicOrderBook<(anonymous namespace)::BenchListener>::rest(unsigned long, nse::Side, long, long, long, long)
+
+<    122,969  (0.1%, 100.0%)       0  (0.0%, 100.0%)       0  (0.0%, 100.0%)       0  (0.0%, 100.0%)       0  (0.0%, 100.0%)  src/replay/fnv.hpp:nse::BasicOrderBook<(anonymous namespace)::BenchListener>::match(nse::BasicOrderBook<(anonymous namespace)::BenchListener>::Incoming&)
+
+
+## Machine (the compiler version changes the instruction counts)
+{
+  "timestamp_utc": "2026-12-12T19:51:51Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}

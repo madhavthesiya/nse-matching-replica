@@ -1,0 +1,109 @@
+# cachegrind: one engine pass of the 09:15:00-09:15:12 burst, 139797 order events
+# replay_bench says: cachegrind: one warm pass (the second) of 139797 order events, 15330 trades (divide cachegrind's totals by the events)
+# Revision 2768ea8e73a2: Stage 3 change 3b (experiment): find a price level by scanning from the best
+# Simulated by valgrind-3.22.0 (not hardware counters; WSL2 has none).
+
+                                  total  per event
+instructions                   77860902      557.0
+data reads + writes            31852629      227.8
+L1 data misses                  1505544       10.8
+last-level data misses           540386        3.9
+branches                       13520350       96.7
+branch mispredicts               932295        6.7
+
+## By file and by function (cg_annotate; columns Ir, D1mr, D1mw, DLmr, Bcm)
+-- File:function summary
+--------------------------------------------------------------------------------
+  Ir________________________ D1mr___________________ D1mw___________________ DLmr___________________ Bcm____________________  file:function
+
+< 25,216,901 (32.4%,  32.4%) 270,153 (20.8%,  20.8%) 170,331 (81.3%,  81.3%)  56,437 (12.2%,  12.2%)  88,451 (10.1%,  10.1%)  src/matching/order_book.cpp:
+   6,120,495  (7.9%)          51,160  (3.9%)             117  (0.1%)           2,269  (0.5%)          26,994  (3.1%)            nse::OrderBook::match(nse::OrderBook::Incoming&)
+   5,434,885  (7.0%)          49,140  (3.8%)         100,053 (47.7%)          10,406  (2.2%)           8,511  (1.0%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+   5,428,962  (7.0%)          57,538  (4.4%)               0                   1,283  (0.3%)          10,473  (1.2%)            nse::OrderBook::modify(unsigned long, long, long, long)
+   5,058,615  (6.5%)          58,924  (4.5%)               2  (0.0%)          39,515  (8.5%)           1,207  (0.1%)            nse::OrderBook::add(nse::NewOrder const&)
+   1,416,548  (1.8%)          41,699  (3.2%)          70,159 (33.5%)           2,194  (0.5%)          41,123  (4.7%)            nse::OrderBook::unlink(nse::OrderBook::Order&)
+   1,415,405  (1.8%)             979  (0.1%)               0                      38  (0.0%)               6  (0.0%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+     306,196  (0.4%)          10,712  (0.8%)               0                     732  (0.2%)              62  (0.0%)            nse::OrderBook::cancel(unsigned long)
+
+< 23,355,717 (30.0%,  62.4%) 281,838 (21.7%,  42.6%)  27,402 (13.1%,  94.4%)  10,062  (2.2%,  14.4%) 233,839 (26.8%,  36.9%)  src/matching/price_levels.hpp:
+  19,508,271 (25.1%)         221,359 (17.1%)          27,402 (13.1%)           9,427  (2.0%)         188,645 (21.6%)            nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+   3,717,136  (4.8%)          32,985  (2.5%)               0                     125  (0.0%)          45,194  (5.2%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+     130,310  (0.2%)          27,494  (2.1%)               0                     510  (0.1%)               0                    nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<  7,128,917  (9.2%,  71.5%) 192,441 (14.8%,  57.4%)     495  (0.2%,  94.6%)  61,354 (13.3%,  27.6%) 272,896 (31.2%,  68.1%)  src/matching/order_index.hpp:
+   2,729,643  (3.5%)          20,751  (1.6%)               0                   4,794  (1.0%)          94,439 (10.8%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+   1,999,772  (2.6%)             184  (0.0%)               0                     183  (0.0%)          78,794  (9.0%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+   1,118,999  (1.4%)          49,477  (3.8%)               0                     871  (0.2%)          36,747  (4.2%)            nse::OrderBook::modify(unsigned long, long, long, long)
+     724,062  (0.9%)          95,714  (7.4%)               0                  50,071 (10.8%)          40,824  (4.7%)            nse::OrderBook::add(nse::NewOrder const&)
+     324,005  (0.4%)          11,981  (0.9%)               0                   4,666  (1.0%)          12,368  (1.4%)            nse::OrderBook::match(nse::OrderBook::Incoming&)
+     212,948  (0.3%)          13,742  (1.1%)               0                     768  (0.2%)           9,315  (1.1%)            nse::OrderBook::cancel(unsigned long)
+
+<  5,668,711  (7.3%,  78.8%)  19,173  (1.5%,  58.9%)       0  (0.0%,  94.6%)     448  (0.1%,  27.7%)       0  (0.0%,  68.1%)  /usr/include/c++/13/bits/stl_vector.h:
+   1,390,331  (1.8%)               3  (0.0%)               0                       1  (0.0%)               0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+   1,242,819  (1.6%)              67  (0.0%)               0                      67  (0.0%)               0                    nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+   1,046,709  (1.3%)             873  (0.1%)               0                       7  (0.0%)               0                    nse::OrderBook::remove(nse::OrderBook::Order&)
+     936,947  (1.2%)           5,221  (0.4%)               0                     145  (0.0%)               0                    nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+     424,096  (0.5%)          10,336  (0.8%)               0                     209  (0.0%)               0                    nse::OrderBook::add(nse::NewOrder const&)
+     418,547  (0.5%)           1,775  (0.1%)               0                      11  (0.0%)               0                    nse::OrderBook::modify(unsigned long, long, long, long)
+     107,379  (0.1%)             207  (0.0%)               0                       3  (0.0%)               0                    nse::OrderBook::match(nse::OrderBook::Incoming&)
+      95,240  (0.1%)             686  (0.1%)               0                       5  (0.0%)               0                    nse::OrderBook::cancel(unsigned long)
+
+<  4,496,660  (5.8%,  84.6%)  81,485  (6.3%,  65.2%)   1,441  (0.7%,  95.3%)   5,391  (1.2%,  28.9%) 115,360 (13.2%,  81.3%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms
+
+<  3,995,872  (5.1%,  89.7%) 342,290 (26.4%,  91.6%)       5  (0.0%,  95.3%) 325,737 (70.4%,  99.2%)  11,171  (1.3%,  82.6%)  apps/replay_bench.cpp:
+   3,520,565  (4.5%)         342,290 (26.4%)               2  (0.0%)         325,737 (70.4%)          11,147  (1.3%)            (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+     199,290  (0.3%)               0                       0                       0                      24  (0.0%)            (anonymous namespace)::BenchListener::on_trade(nse::Trade const&)
+     124,866  (0.2%)               0                       0                       0                       0                    (anonymous namespace)::BenchListener::on_accepted(unsigned long)
+     122,048  (0.2%)               0                       0                       0                       0                    (anonymous namespace)::BenchListener::on_modified(unsigned long, long, long, bool)
+
+<  2,005,556  (2.6%,  92.3%)  70,838  (5.5%,  97.1%)      27  (0.0%,  95.3%)   2,493  (0.5%,  99.8%)  34,196  (3.9%,  86.5%)  src/matching/pool.hpp:
+     907,148  (1.2%)          36,724  (2.8%)               0                   1,069  (0.2%)          18,195  (2.1%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     520,432  (0.7%)          26,230  (2.0%)               1  (0.0%)           1,366  (0.3%)          15,937  (1.8%)            nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+     507,698  (0.7%)           6,380  (0.5%)               0                      29  (0.0%)               0                    nse::OrderBook::remove(nse::OrderBook::Order&)
+
+<  1,471,778  (1.9%,  94.2%)       0  (0.0%,  97.1%)       0  (0.0%,  95.3%)       0  (0.0%,  99.8%)     103  (0.0%,  86.5%)  /usr/include/c++/13/bits/vector.tcc:
+   1,097,534  (1.4%)               0                       0                       0                      99  (0.0%)            nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+     374,244  (0.5%)               0                       0                       0                       4  (0.0%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+
+<  1,301,162  (1.7%,  95.9%)      88  (0.0%,  97.1%)     166  (0.1%,  95.4%)       4  (0.0%,  99.8%)  25,080  (2.9%,  89.4%)  /usr/include/c++/13/bits/stl_algobase.h:
+     770,710  (1.0%)              88  (0.0%)              15  (0.0%)               4  (0.0%)          17,072  (2.0%)            nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+     499,192  (0.6%)               0                     151  (0.1%)               0                   8,008  (0.9%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+
+<    761,603  (1.0%,  96.8%)   1,246  (0.1%,  97.2%)       0  (0.0%,  95.4%)      63  (0.0%,  99.8%)  17,291  (2.0%,  91.3%)  src/matching/order_book.hpp:
+     466,820  (0.6%)               0                       0                       0                       0                    nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     171,814  (0.2%)           1,246  (0.1%)               0                      63  (0.0%)          17,291  (2.0%)            nse::OrderBook::remove(nse::OrderBook::Order&)
+     122,969  (0.2%)               0                       0                       0                       0                    nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<    654,836  (0.8%,  97.7%)       0  (0.0%,  97.2%)       0  (0.0%,  95.4%)       0  (0.0%,  99.8%)  20,711  (2.4%,  93.7%)  src/matching/api.hpp:
+     348,472  (0.4%)               0                       0                       0                   7,805  (0.9%)            nse::OrderBook::modify(unsigned long, long, long, long)
+     293,822  (0.4%)               0                       0                       0                  12,654  (1.4%)            nse::OrderBook::add(nse::NewOrder const&)
+
+<    600,283  (0.8%,  98.5%)  29,146  (2.2%,  99.4%)       0  (0.0%,  95.4%)     683  (0.1%,  99.9%)       0  (0.0%,  93.7%)  /usr/include/c++/13/bits/stl_iterator.h:
+     268,786  (0.3%)           3,369  (0.3%)               0                      25  (0.0%)               0                    nse::OrderBook::remove(nse::OrderBook::Order&)
+     199,139  (0.3%)               0                       0                       0                       0                    nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+     130,701  (0.2%)          25,777  (2.0%)               0                     658  (0.1%)               0                    nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<    357,441  (0.5%,  98.9%)      95  (0.0%,  99.4%)       0  (0.0%,  95.4%)      79  (0.0%, 100.0%)       0  (0.0%,  93.7%)  /usr/include/c++/13/bits/unique_ptr.h:
+     138,269  (0.2%)               1  (0.0%)               0                       1  (0.0%)               0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+     137,736  (0.2%)              34  (0.0%)               0                      28  (0.0%)               0                    nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+      81,436  (0.1%)              60  (0.0%)               0                      50  (0.0%)               0                    nse::PriceLevels<nse::OrderBook::Order>::find_or_add(long)
+
+<    309,725  (0.4%,  99.3%)       0  (0.0%,  99.4%)       0  (0.0%,  95.4%)       0  (0.0%, 100.0%)  55,041  (6.3%, 100.0%)  src/core/types.hpp:
+     308,023  (0.4%)               0                       0                       0                  55,023  (6.3%)            nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<    292,720  (0.4%,  99.7%)       3  (0.0%,  99.4%)       0  (0.0%,  95.4%)       2  (0.0%, 100.0%)       0  (0.0%, 100.0%)  ???:???
+
+## Machine (the compiler version changes the instruction counts)
+{
+  "timestamp_utc": "2026-12-12T18:51:48Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}

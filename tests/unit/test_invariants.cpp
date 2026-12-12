@@ -16,26 +16,26 @@ namespace nse {
 // Declared a friend in OrderBook, so it can reach inside and break things.
 struct OrderBookTestAccess {
     static void add_to_level_total(OrderBook& b, Qty delta) {
-        b.bids_.begin()->second.total_qty += delta;
+        b.bids_.best().total_qty += delta;
     }
-    static void set_first_bid_qty(OrderBook& b, Qty qty) { b.bids_.begin()->second.head->qty = qty; }
+    static void set_first_bid_qty(OrderBook& b, Qty qty) { b.bids_.best().head->qty = qty; }
     static void set_first_bid_shown(OrderBook& b, Qty shown) {
-        b.bids_.begin()->second.head->shown = shown;
+        b.bids_.best().head->shown = shown;
     }
     static void swap_first_two_bids(OrderBook& b) {
         // Break FIFO order by swapping the entry stamps of the first two orders.
-        auto* head = b.bids_.begin()->second.head;
+        auto* head = b.bids_.best().head;
         std::swap(head->seq, head->next->seq);
     }
-    static void break_prev_link(OrderBook& b) { b.bids_.begin()->second.head->next->prev = nullptr; }
-    static void add_empty_bid_level(OrderBook& b, Price price) { b.bids_.try_emplace(price); }
-    // Takes the order out of the index but leaves it linked in its level. The caller
-    // owns the returned order, so nothing leaks and nothing is freed while still linked.
-    static auto drop_from_index(OrderBook& b, OrderId id) {
-        auto owned = std::move(b.index_.at(id));
-        b.index_.erase(id);
-        return owned;
-    }
+    static void break_prev_link(OrderBook& b) { b.bids_.best().head->next->prev = nullptr; }
+    static void add_empty_bid_level(OrderBook& b, Price price) { b.bids_.find_or_add(price); }
+    // Moves the i-th bid level (0 = best), and so its orders, to another price without
+    // re-sorting: the book's sorted keys still hold the old price.
+    static void reprice_bid_level(OrderBook& b, std::size_t i, Price price) { b.bids_.level(i).price = price; }
+    static void flip_best_bid_side(OrderBook& b) { b.bids_.best().side = Side::Sell; }
+    // Takes the order out of the index but leaves it linked in its level. Its slot
+    // stays in the book's pool, which frees it with the book.
+    static void drop_from_index(OrderBook& b, OrderId id) { b.index_.erase(id); }
 };
 
 } // namespace nse
@@ -108,8 +108,26 @@ TEST_CASE("the invariant checker catches an empty level left behind", "[invarian
     CHECK_THAT(f.why(), ContainsSubstring("empty level"));
 }
 
+TEST_CASE("the invariant checker catches bid levels out of price order", "[invariants]") {
+    Fixture f; // bids 10000 (orders 1, 2), then 9995 (order 3)
+    OrderBookTestAccess::reprice_bid_level(f.book, 1, 10005);
+    CHECK_THAT(f.why(), ContainsSubstring("levels out of price order"));
+}
+
+TEST_CASE("the invariant checker catches a level on the wrong side", "[invariants]") {
+    Fixture f;
+    OrderBookTestAccess::flip_best_bid_side(f.book);
+    CHECK_THAT(f.why(), ContainsSubstring("level on the wrong side"));
+}
+
+TEST_CASE("the invariant checker catches a level its price does not find", "[invariants]") {
+    Fixture f;
+    OrderBookTestAccess::reprice_bid_level(f.book, 1, 9990); // still in order, but keyed 9995
+    CHECK_THAT(f.why(), ContainsSubstring("not found by its own price"));
+}
+
 TEST_CASE("the invariant checker catches an order missing from the index", "[invariants]") {
     Fixture f;
-    const auto orphan = OrderBookTestAccess::drop_from_index(f.book, 2);
+    OrderBookTestAccess::drop_from_index(f.book, 2);
     CHECK_THAT(f.why(), ContainsSubstring("missing from the index"));
 }

@@ -1,0 +1,108 @@
+# cachegrind: one engine pass of the 09:15:00-09:15:12 burst, 139797 order events
+# Revision 1d57427632d9: Stage 3 measurement: TSC timer, latency histogram, allocation counter, engine log
+# Simulated by valgrind-3.22.0 (not hardware counters; WSL2 has none).
+
+                                  total  per event
+instructions                  125840642      900.2
+data reads + writes            53204163      380.6
+L1 data misses                  1889719       13.5
+last-level data misses           658990        4.7
+branches                       18998418      135.9
+branch mispredicts              1175225        8.4
+
+## By file and by function (cg_annotate; columns Ir, D1mr, D1mw, DLmr, Bcm)
+-- File:function summary
+--------------------------------------------------------------------------------
+  Ir_______________________ D1mr__________________ D1mw___________________ DLmr__________________ Bcm____________________  file:function
+
+< 44,802,303 (35.6%, 35.6%)  42,617  (2.6%,  2.6%)  72,881 (27.4%,  27.4%)   1,129  (0.2%,  0.2%) 114,254 (10.2%,  10.2%)  ./malloc/./malloc/malloc.c:
+  13,502,739 (10.7%)          2,208  (0.1%)             89  (0.0%)              10  (0.0%)         80,316  (7.2%)            malloc
+  12,707,803 (10.1%)          8,648  (0.5%)         72,564 (27.3%)              39  (0.0%)         23,643  (2.1%)            _int_malloc
+  11,981,712  (9.5%)          1,536  (0.1%)             38  (0.0%)             405  (0.1%)          8,883  (0.8%)            _int_free
+   6,024,704  (4.8%)         23,327  (1.4%)             51  (0.0%)             556  (0.1%)             13  (0.0%)            free
+     346,680  (0.3%)              0                      0                       0                      0                    alloc_perturb
+     166,241  (0.1%)          5,181  (0.3%)            105  (0.0%)              18  (0.0%)            950  (0.1%)            malloc_consolidate
+
+< 26,144,701 (20.8%, 56.4%) 234,451 (14.4%, 17.1%) 115,071 (43.3%,  70.8%)  48,480  (8.9%,  9.1%) 112,542 (10.1%,  20.3%)  src/matching/order_book.cpp:
+   6,267,554  (5.0%)         18,195  (1.1%)         51,424 (19.4%)           3,455  (0.6%)         11,985  (1.1%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+   5,813,204  (4.6%)         57,151  (3.5%)            121  (0.0%)           2,277  (0.4%)         37,890  (3.4%)            nse::OrderBook::match(nse::OrderBook::Incoming&)
+   5,794,618  (4.6%)         60,472  (3.7%)              0                   1,402  (0.3%)          8,580  (0.8%)            nse::OrderBook::modify(unsigned long, long, long, long)
+   5,558,079  (4.4%)         59,584  (3.7%)              1  (0.0%)          39,404  (7.2%)         12,686  (1.1%)            nse::OrderBook::add(nse::NewOrder const&)
+   1,332,164  (1.1%)         13,785  (0.8%)         63,525 (23.9%)             383  (0.1%)         40,388  (3.6%)            nse::OrderBook::unlink(nse::OrderBook::Order&)
+     968,435  (0.8%)         11,266  (0.7%)              0                     411  (0.1%)            922  (0.1%)            nse::OrderBook::remove(std::__detail::_Node_iterator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false, false>)
+     361,868  (0.3%)         13,994  (0.9%)              0                   1,148  (0.2%)              2  (0.0%)            nse::OrderBook::cancel(unsigned long)
+
+< 10,201,165  (8.1%, 64.5%) 434,665 (26.8%, 43.8%)       3  (0.0%,  70.8%)  45,149  (8.3%, 17.4%) 142,949 (12.8%,  33.1%)  /usr/include/c++/13/bits/stl_tree.h:
+   9,700,526  (7.7%)        429,683 (26.5%)              0                  44,681  (8.2%)        142,595 (12.8%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     256,092  (0.2%)             66  (0.0%)              0                       0                      0                    nse::OrderBook::remove(std::__detail::_Node_iterator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false, false>)
+     152,433  (0.1%)          2,933  (0.2%)              0                      54  (0.0%)              0                    nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<  9,796,342  (7.8%, 72.3%) 212,127 (13.1%, 56.9%)  38,746 (14.6%,  85.4%)  39,695  (7.3%, 24.7%) 247,565 (22.2%,  55.3%)  /usr/include/c++/13/bits/hashtable.h:
+   4,125,845  (3.3%)          6,566  (0.4%)         15,514  (5.8%)             114  (0.0%)        116,655 (10.4%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+   2,391,615  (1.9%)              0                 23,232  (8.7%)               0                 42,583  (3.8%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false>*)
+     935,887  (0.7%)         92,991  (5.7%)              0                  33,669  (6.2%)         53,066  (4.8%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::find(unsigned long const&) const [clone .isra.0]
+     840,801  (0.7%)         87,371  (5.4%)              0                   2,337  (0.4%)         20,674  (1.9%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::find(unsigned long const&) [clone .isra.0]
+     692,742  (0.6%)         11,565  (0.7%)              0                       0                 12,502  (1.1%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_rehash(unsigned long, unsigned long const&)
+     679,391  (0.5%)              0                      0                       0                  2,077  (0.2%)            nse::OrderBook::remove(std::__detail::_Node_iterator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false, false>)
+     130,032  (0.1%)         13,632  (0.8%)              0                   3,575  (0.7%)              8  (0.0%)            nse::OrderBook::match(nse::OrderBook::Incoming&)
+
+<  9,128,550  (7.3%, 79.5%)  83,678  (5.2%, 62.0%)  17,314  (6.5%,  91.9%)   8,830  (1.6%, 26.3%) 239,583 (21.5%,  76.8%)  ???:
+   2,630,615  (2.1%)         14,640  (0.9%)          8,103  (3.1%)           2,048  (0.4%)         70,344  (6.3%)            std::_Rb_tree_insert_and_rebalance(bool, std::_Rb_tree_node_base*, std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+   2,128,072  (1.7%)         54,817  (3.4%)          9,211  (3.5%)           3,816  (0.7%)         87,159  (7.8%)            std::_Rb_tree_rebalance_for_erase(std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+   1,881,814  (1.5%)            204  (0.0%)              0                       1  (0.0%)            765  (0.1%)            std::__detail::_Prime_rehash_policy::_M_need_rehash(unsigned long, unsigned long, unsigned long) const
+   1,592,930  (1.3%)            526  (0.0%)              0                       6  (0.0%)              0                    ???
+     866,937  (0.7%)         12,387  (0.8%)              0                   2,943  (0.5%)         80,662  (7.2%)            std::_Rb_tree_decrement(std::_Rb_tree_node_base*)
+
+<  6,322,303  (5.0%, 84.5%)   1,325  (0.1%, 62.1%)       0  (0.0%,  91.9%)      52  (0.0%, 26.3%) 111,561 (10.0%,  86.8%)  src/matching/order_book.hpp:
+   6,048,938  (4.8%)              0                      0                       0                 94,699  (8.5%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     149,930  (0.1%)          1,325  (0.1%)              0                      52  (0.0%)         16,862  (1.5%)            nse::OrderBook::remove(std::__detail::_Node_iterator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false, false>)
+
+<  4,031,152  (3.2%, 87.8%)      34  (0.0%, 62.1%)       1  (0.0%,  91.9%)       1  (0.0%, 26.3%)   1,240  (0.1%,  86.9%)  src/timing/alloc_counter.cpp:
+   3,600,816  (2.9%)             34  (0.0%)              1  (0.0%)               1  (0.0%)          1,240  (0.1%)            operator new(unsigned long)
+     430,336  (0.3%)              0                      0                       0                      0                    operator delete(void*, unsigned long)
+
+<  3,995,829  (3.2%, 90.9%) 344,092 (21.2%, 83.3%)      31  (0.0%,  91.9%) 325,739 (59.7%, 86.0%)   2,719  (0.2%,  87.1%)  apps/replay_bench.cpp:
+   3,520,522  (2.8%)        344,091 (21.2%)             29  (0.0%)         325,738 (59.7%)          2,705  (0.2%)            (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+     199,290  (0.2%)              0                      0                       0                     14  (0.0%)            (anonymous namespace)::BenchListener::on_trade(nse::Trade const&)
+
+<  3,276,556  (2.6%, 93.5%) 183,728 (11.3%, 94.6%)       0  (0.0%,  91.9%)  56,146 (10.3%, 96.3%)  16,767  (1.5%,  88.6%)  /usr/include/c++/13/bits/hashtable_policy.h:
+   1,358,491  (1.1%)         40,400  (2.5%)              0                     663  (0.1%)          3,804  (0.3%)            nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     512,992  (0.4%)         41,020  (2.5%)              0                  22,891  (4.2%)          8,739  (0.8%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::find(unsigned long const&) const [clone .isra.0]
+     463,602  (0.4%)          1,727  (0.1%)              0                     330  (0.1%)          2,468  (0.2%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::find(unsigned long const&) [clone .isra.0]
+     297,980  (0.2%)              0                      0                       0                      0                    nse::OrderBook::remove(std::__detail::_Node_iterator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false, false>)
+     260,106  (0.2%)         48,171  (3.0%)              0                  28,340  (5.2%)              0                    std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_rehash(unsigned long, unsigned long const&)
+     248,958  (0.2%)         51,021  (3.1%)              0                   3,362  (0.6%)              0                    std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false>*)
+
+<  1,510,135  (1.2%, 94.7%)  12,349  (0.8%, 95.4%)     718  (0.3%,  92.2%)   1,468  (0.3%, 96.6%)   4,603  (0.4%,  89.0%)  /usr/include/c++/13/bits/unique_ptr.h:
+     816,935  (0.6%)              0                    718  (0.3%)               0                      0                    nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     415,255  (0.3%)          2,250  (0.1%)              0                   1,130  (0.2%)          4,603  (0.4%)            std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false>*)
+     138,286  (0.1%)             28  (0.0%)              0                       2  (0.0%)              0                    (anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+
+<  1,390,336  (1.1%, 95.8%)      34  (0.0%, 95.4%)       0  (0.0%,  92.2%)       1  (0.0%, 96.6%)       0  (0.0%,  89.0%)  /usr/include/c++/13/bits/stl_vector.h:(anonymous namespace)::Books::apply(std::vector<nse::replay::EngineCommand, std::allocator<nse::replay::EngineCommand> > const&)
+
+<    898,563  (0.7%, 96.5%)       0  (0.0%, 95.4%)      23  (0.0%,  92.2%)       0  (0.0%, 96.6%)       0  (0.0%,  89.0%)  /usr/include/c++/13/bits/new_allocator.h:
+     549,009  (0.4%)              0                      0                       0                      0                    nse::OrderBook::rest(unsigned long, nse::Side, long, long, long, long)
+     249,153  (0.2%)              0                      0                       0                      0                    std::_Hashtable<unsigned long, std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, std::allocator<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > > >, std::__detail::_Select1st, std::equal_to<unsigned long>, std::hash<unsigned long>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<false, false, true> >::_M_erase(unsigned long, std::__detail::_Hash_node_base*, std::__detail::_Hash_node<std::pair<unsigned long const, std::unique_ptr<nse::OrderBook::Order, std::default_delete<nse::OrderBook::Order> > >, false>*)
+
+<    840,757  (0.7%, 97.2%)     216  (0.0%, 95.4%)  13,607  (5.1%,  97.3%)       1  (0.0%, 96.6%)     499  (0.0%,  89.1%)  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms
+
+<    825,852  (0.7%, 97.9%)       0  (0.0%, 95.4%)       0  (0.0%,  97.3%)       0  (0.0%, 96.6%)     122  (0.0%,  89.1%)  ./malloc/./malloc/arena.c:
+     645,504  (0.5%)              0                      0                       0                     75  (0.0%)            free
+     180,348  (0.1%)              0                      0                       0                     47  (0.0%)            malloc
+
+<    654,836  (0.5%, 98.4%)       0  (0.0%, 95.4%)       0  (0.0%,  97.3%)       0  (0.0%, 96.6%)  21,111  (1.9%,  91.0%)  src/matching/api.hpp:
+
+## Machine (the compiler version changes the instruction counts)
+{
+  "timestamp_utc": "2026-12-12T16:51:14Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}

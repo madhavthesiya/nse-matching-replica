@@ -42,13 +42,38 @@
       "inherits": "release",
       "displayName": "Release -O2 -march=native (final numbers)",
       "cacheVariables": { "CMAKE_CXX_FLAGS": "-march=native" }
+    },
+    {
+      "name": "release-o3",
+      "inherits": "release",
+      "displayName": "Release -O3 (Stage 3 change 0: flags, measured one at a time)",
+      "cacheVariables": { "CMAKE_CXX_FLAGS_RELEASE": "-O3 -g -DNDEBUG" }
+    },
+    {
+      "name": "release-lto",
+      "inherits": "release",
+      "displayName": "Release -O2 with link-time optimisation",
+      "cacheVariables": { "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON" }
+    },
+    {
+      "name": "release-all",
+      "inherits": "release",
+      "displayName": "Release -O3 -march=native with link-time optimisation",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -g -DNDEBUG",
+        "CMAKE_CXX_FLAGS": "-march=native",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
     { "name": "release", "configurePreset": "release" },
-    { "name": "release-native", "configurePreset": "release-native" }
+    { "name": "release-native", "configurePreset": "release-native" },
+    { "name": "release-o3", "configurePreset": "release-o3" },
+    { "name": "release-lto", "configurePreset": "release-lto" },
+    { "name": "release-all", "configurePreset": "release-all" }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },

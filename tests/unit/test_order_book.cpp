@@ -574,3 +574,35 @@ TEMPLATE_TEST_CASE("a negative disclosed quantity is rejected", "[book][iceberg]
           Events{Event::rejected(A, RejectReason::NegativeDisclosedQty)});
     CHECK(h.book.snapshot() == Book{bid(A, 10, 10000)});
 }
+
+TEST_CASE("reset empties the book; a reset book behaves exactly like a new one", "[book][reset]") {
+    // A script that leaves orders, an iceberg and several levels on both sides.
+    const auto script = [](Harness<OrderBook>& h) {
+        Events all;
+        for (const Events& e :
+             {h.limit(A, Side::Sell, 10'010, 5), h.limit(B, Side::Sell, 10'005, 7),
+              h.iceberg(C, Side::Sell, 10'005, 30, 10), h.limit(D, Side::Buy, 9'995, 4),
+              h.limit(E, Side::Buy, 10'000, 6), h.limit(F, Side::Buy, 10'005, 12),
+              h.modify(D, 10'000, 9), h.cancel(A)}) {
+            all.insert(all.end(), e.begin(), e.end());
+        }
+        return all;
+    };
+    Harness<OrderBook> fresh;
+    const Events expected = script(fresh);
+
+    Harness<OrderBook> reused;
+    script(reused);
+    REQUIRE(reused.book.order_count() > 0);
+    reused.book.reset();
+    CHECK(reused.book.order_count() == 0);
+    CHECK(reused.book.snapshot().empty());
+    CHECK_FALSE(reused.book.best_bid().has_value());
+    CHECK_FALSE(reused.book.best_ask().has_value());
+    CHECK_FALSE(reused.book.contains(B));
+    CHECK(reused.book.check_invariants());
+
+    CHECK(script(reused) == expected); // the same IDs again: none is left over as a duplicate
+    CHECK(reused.book.snapshot() == fresh.book.snapshot());
+    CHECK(reused.book.check_invariants());
+}
