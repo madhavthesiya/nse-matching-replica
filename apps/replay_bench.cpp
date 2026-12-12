@@ -31,7 +31,16 @@
 #include "timing/histogram.hpp"
 #include "timing/tsc.hpp"
 
+// Cachegrind client requests (start/stop counting around the timed pass). Optional: a
+// machine without valgrind's headers (CI) still builds; only --mode cachegrind needs them.
+#if __has_include(<valgrind/cachegrind.h>)
 #include <valgrind/cachegrind.h>
+#define NSE_HAVE_CACHEGRIND 1
+#else
+#define CACHEGRIND_START_INSTRUMENTATION
+#define CACHEGRIND_STOP_INSTRUMENTATION
+#define NSE_HAVE_CACHEGRIND 0
+#endif
 
 #include <algorithm>
 #include <array>
@@ -386,6 +395,10 @@ int main(int argc, char** argv) {
         const Workload w = split(log.commands);
 
         if (mode == "cachegrind") {
+            if (!NSE_HAVE_CACHEGRIND) {
+                std::fprintf(stderr, "built without valgrind/cachegrind.h: install valgrind and rebuild\n");
+                return 2;
+            }
             cachegrind_pass(log, w);
             return 0;
         }
