@@ -63,7 +63,7 @@ run)
   done
   for sha in "${shas[@]}"; do
     printf "\rlatency %s       " "$sha" >&2
-    taskset -c "$cpu" "$(bench "$sha")" --log "$dir/$sha.log" --mode latency --passes 20 >"$raw/$sha.lat"
+    taskset -c "$cpu" "$(bench "$sha")" --log "$dir/$sha.log" --mode latency --runs 5 --passes 20 >"$raw/$sha.lat"
   done
   echo >&2
 
@@ -80,7 +80,7 @@ run)
     echo "- load average before: $load_before; after: $(cut -d" " -f1-3 /proc/loadavg)"
     echo "- throughput: each round runs every revision once (20 passes) in a rotated order;"
     echo "  ns/event = median, over the rounds, of the median pass in each round"
-    echo "- latency: one run of 20 passes per revision, after the rounds; warm = passes 2..20"
+    echo "- latency: 5 runs x 20 passes per revision, after the rounds; warm = every pass but the first"
     echo "- allocs c/w: heap allocations in the first pass / the worst later pass (older revisions:"
     echo "  one number, the worst pass)"
     echo

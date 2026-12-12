@@ -1,0 +1,185 @@
+# bench_compare: engine-only replay of the 09:15:00-09:15:12 burst, 6 revisions, 5 rounds
+# Build: release preset (-O2, no -march=native, no LTO), one git worktree per revision.
+
+## Machine
+{
+  "timestamp_utc": "2026-12-12T19:02:41Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Conditions
+- pinned with taskset -c 2 (a WSL2 virtual CPU; Hyper-V may still move it between P and E cores)
+- load average before: 0.05 0.93 2.79; after: 0.75 0.97 2.66
+- throughput: each round runs every revision once (20 passes) in a rotated order;
+  ns/event = median, over the rounds, of the median pass in each round
+- latency: one run of 20 passes per revision, after the rounds; warm = passes 2..20
+- allocs c/w: heap allocations in the first pass / the worst later pass (older revisions:
+  one number, the worst pass)
+
+## Summary
+revision      ns/event       round range  allocs c/w     p50     p99   p99.9  cold p99  subject
+1d57427632d9     239.5    232.7 .. 246.8      300068     207     956    5403      1413  Stage 3 measurement: TSC timer, latency histogram,
+4d1b82ef0d3c     273.9    266.7 .. 282.3      300060     248    1282    3350      1468  Bench harness: reuse each book across passes (Orde
+575f0998ba1b     213.8    207.0 .. 220.7      183959     214     930    2336      1127  Stage 3 change 1: orders come from a free-list poo
+3dfab89a7862     157.3    154.2 .. 163.3       67283     171     705    1452       850  Stage 3 change 2: order index is an open-addressin
+b1942da45d77     125.6    123.4 .. 136.8        3444     137     487     995       560  Stage 3 change 3: price levels in a sorted array p
+2768ea8e73a2     115.4    114.4 .. 122.1      3444/0     120     523    1037       684  Stage 3 change 3b (experiment): find a price level
+
+## 1d57427632d9: Stage 3 measurement: TSC timer, latency histogram, allocation counter, engine log
+round medians (ns/event): 239.0 239.5 232.7 246.8 241.1 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.080 GHz; a start/stop pair costs 42 ticks (14 ns) at best, 46 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     223     592    1413    6650     328   185610
+  entry, no trade       55658     306     748    1725   12635     437   185610
+  entry that traded      6740     285     789    3283   13632     449    33907
+  modify                61059     210     405     831    1558     252    66055
+  cancel                13884     124     278     717    1267     163    17078
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     207     493     956    5403     283  1653808
+  entry, no trade     5510142     259     602    1039   10058     355  1653808
+  entry that traded    667260     233     675    2701   11970     379   286797
+  modify              6044841     197     374     727    1392     236   433844
+  cancel              1374516     118     267     597    1060     155   249889
+
+## 4d1b82ef0d3c: Bench harness: reuse each book across passes (OrderBook::reset)
+round medians (ns/event): 266.7 269.7 282.3 280.0 273.9 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.094 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     209     594    1468    8852     332   305179
+  entry, no trade       55658     300     744    1758   14230     448   305179
+  entry that traded      6740     269     744    3143   14726     429    50798
+  modify                61059     191     398    1044    2089     252   266774
+  cancel                13884     116     315     734    1241     176   147028
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     248     615    1282    3350     331   816639
+  entry, no trade     5510142     328     775    1427    2378     404   761792
+  entry that traded    667260     256     755    3309   13899     434   228082
+  modify              6044841     227     470     930    1778     281   816639
+  cancel              1374516     156     377     744    1344     206   721242
+
+## 575f0998ba1b: Stage 3 change 1: orders come from a free-list pool, not new/delete
+round medians (ns/event): 208.5 213.8 207.0 220.7 214.0 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.095 GHz; a start/stop pair costs 42 ticks (14 ns) at best, 46 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     194     465    1127   11083     288   183124
+  entry, no trade       55658     225     563    1509   28451     378   183124
+  entry that traded      6740     219     651    2522   10917     380   114155
+  modify                61059     188     372     692    1406     225    29146
+  cancel                13884     113     271     599    1023     152     9957
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     214     460     930    2336     268   823662
+  entry, no trade     5510142     245     522     951    1799     297   823662
+  entry that traded    667260     199     599    2274   10090     329   785214
+  modify              6044841     212     413     816    1757     255   412016
+  cancel              1374516     138     302     656    1168     175   263028
+
+## 3dfab89a7862: Stage 3 change 2: order index is an open-addressing hash, not unordered_map
+round medians (ns/event): 157.3 163.3 154.2 161.6 155.9 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.086 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     162     363     850    7135     227   274051
+  entry, no trade       55658     179     420    1109   13108     284   274051
+  entry that traded      6740     166     420    1369    3940     226     7694
+  modify                61059     158     324     694    1472     196    56163
+  cancel                13884      99     243     482     798     132    13819
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     171     357     705    1452     211   817823
+  entry, no trade     5510142     197     389     715    1254     234   798794
+  entry that traded    667260     168     404    1265    5392     228   804065
+  modify              6044841     166     342     658    1317     206   817823
+  cancel              1374516     102     251     497     840     139   442527
+
+## b1942da45d77: Stage 3 change 3: price levels in a sorted array per side, not std::map
+round medians (ns/event): 123.9 123.4 125.6 128.2 136.8 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.086 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     142     274     560    7300     193   171666
+  entry, no trade       55658     157     298     850   17256     242   171666
+  entry that traded      6740     171     394    1109    4812     222    13886
+  modify                61059     140     249     440     798     160    63904
+  cancel                13884     103     225     446     627     127     8637
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     137     264     487     995     163   803637
+  entry, no trade     5510142     147     277     461     809     170   738846
+  entry that traded    667260     160     363    1006    3940     208   224189
+  modify              6044841     138     243     472     819     160   803637
+  cancel              1374516      99     217     435     684     126   186201
+
+## 2768ea8e73a2: Stage 3 change 3b (experiment): find a price level by scanning from the best
+round medians (ns/event): 120.7 115.4 114.4 114.5 122.1 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.086 GHz; a start/stop pair costs 38 ticks (12 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     125     293     684    7384     190   164837
+  entry, no trade       55658     154     342    1089   16427     246   164837
+  entry that traded      6740     173     399    1182    6471     229    13651
+  modify                61059     119     238     529    1047     149    74069
+  cancel                13884      93     233     497     736     126    11672
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     120     267     523    1037     154   922345
+  entry, no trade     5510142     141     300     534     923     171   850671
+  entry that traded    667260     162     368    1026    4148     211   212071
+  modify              6044841     116     225     466     829     141   886113
+  cancel              1374516      90     215     440     705     121   922345
