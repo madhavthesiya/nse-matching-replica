@@ -12,12 +12,14 @@
 // the best price: adding or removing a level there moves almost nothing, and the
 // matching loop takes levels off the back.
 //
-// Lookup by price scans keys_ from the best price backwards (change 3b): most
-// lookups land at or near the best, so the scan is a few steps whose branch the CPU
-// predicts, where a binary search takes log2(levels) steps that are each a coin flip
-// (branch mispredicts rose from 7.6 to 9.4 per event with it). keys_ holds nothing
-// but the keys, so the scan reads consecutive memory. Replaces std::map, whose every level was a
-// separate heap node (a pointer chase per step, and a rebalance per insert/erase).
+// Lookup by price scans keys_ from the best price backwards for at most kScan
+// levels, then binary-searches the rest (change 3c). Most lookups land at or near
+// the best, where the scan is a few steps whose branch the CPU predicts; a binary
+// search takes log2(levels) steps that are each a coin flip (change 3: 9.4 branch
+// mispredicts per event, against 6.7 with a scan). A scan of the whole side (3b)
+// was faster on average but slower in the tail, for orders resting deep in the book,
+// so the scan is bounded. keys_ holds nothing but the keys: consecutive memory.
+// Replaces std::map, whose every level was a separate heap node (a pointer chase per step, and a rebalance per insert/erase).
 // clear() keeps all memory: a reused side allocates only when it grows past its
 // largest size so far.
 
@@ -45,6 +47,7 @@ template <class OrderT>
 class PriceLevels {
 public:
     using Level = PriceLevel<OrderT>;
+    static constexpr std::size_t kScan = 8; // levels scanned from the best before a binary search
 
     explicit PriceLevels(Side side) noexcept : side_(side) {}
     PriceLevels(const PriceLevels&) = delete;
@@ -107,14 +110,20 @@ private:
         return side_ == Side::Buy ? static_cast<std::int64_t>(price) : -static_cast<std::int64_t>(price);
     }
 
-    // The first position whose key is not less than `k` (std::lower_bound's answer),
-    // found by scanning from the back, where the best price is.
+    // The first position whose key is not less than `k` (std::lower_bound's answer):
+    // a scan of up to kScan keys from the back, where the best price is, then a binary
+    // search of the keys before them.
     std::size_t position(std::int64_t k) const noexcept {
         std::size_t i = keys_.size();
-        while (i > 0 && keys_[i - 1] >= k) {
+        const std::size_t stop = i > kScan ? i - kScan : 0;
+        while (i > stop && keys_[i - 1] >= k) {
             --i;
         }
-        return i;
+        if (i > stop || i == 0) {
+            return i; // found within the scan (keys_[i - 1] < k), or reached the front
+        }
+        return static_cast<std::size_t>(std::lower_bound(keys_.begin(), keys_.begin() + static_cast<std::ptrdiff_t>(i), k) -
+                                        keys_.begin());
     }
 
     Side side_;
