@@ -162,7 +162,9 @@ public:
         }
     }
 
-    void prefetch(const EngineCommand& c) const noexcept {
+    // always_inline: an out-of-line function that only prefetches is deleted by GCC
+    // as "pure" (see OrderIndex::prefetch).
+    [[gnu::always_inline]] void prefetch(const EngineCommand& c) const noexcept {
         const Book* book = books_[c.symbol].get();
         if (book == nullptr) {
             return;

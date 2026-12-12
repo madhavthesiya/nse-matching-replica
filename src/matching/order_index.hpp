@@ -50,7 +50,10 @@ public:
 
     // Asks the CPU to start loading the slot where a lookup of `id` begins (a hint:
     // no effect on the table). Lets a caller overlap the memory wait with other work.
-    void prefetch(std::uint64_t id) const noexcept {
+    // Must be inlined: GCC treats __builtin_prefetch as free of side effects, so it
+    // marks an out-of-line function that only prefetches "pure" and deletes every
+    // call to it (found in -fdump-tree-all: "found to be looping pure").
+    [[gnu::always_inline]] void prefetch(std::uint64_t id) const noexcept {
         if (!slots_.empty()) {
             __builtin_prefetch(&slots_[home(id)]);
         }

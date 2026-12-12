@@ -56,7 +56,7 @@ public:
     // A hint (Stage 3, change 6): starts loading the memory a command for `id` will
     // look up first, so a caller that already knows its next command can overlap
     // that wait with the current one. Changes nothing in the book.
-    void prefetch(OrderId id) const noexcept { index_.prefetch(id); }
+    [[gnu::always_inline]] void prefetch(OrderId id) const noexcept { index_.prefetch(id); } // see OrderIndex::prefetch
     std::size_t order_count() const { return index_.size(); }
     // What a resting order shows now (its whole quantity unless it is an iceberg); 0 if
     // it isn't resting.
