@@ -155,6 +155,27 @@ TEST_CASE("sequencer: skip_to discards what a snapshot covers and keeps the rest
     CHECK(s.expected() == 7);
 }
 
+TEST_CASE("sequencer: last_missing finds the end of the holes, past the ring too", "[net]") {
+    StreamSequencer s(8);
+    CHECK(s.last_missing(100) == 0); // nothing missing: expected - 1
+    CHECK(deliver(s, 3).empty());
+    CHECK(deliver(s, 5).empty());
+    CHECK(s.last_missing(100) == 4); // 1, 2 and 4 are missing; 5 is held
+    CHECK(s.last_missing(3) == 2);   // the limit caps the search
+    CHECK(deliver(s, 1) == std::vector<std::int32_t>{1});
+    CHECK(s.last_missing(100) == 4);
+    CHECK(deliver(s, 2) == std::vector<std::int32_t>{2, 3});
+    CHECK(s.last_missing(100) == 4);
+    CHECK(deliver(s, 4) == std::vector<std::int32_t>{4, 5});
+    CHECK(s.last_missing(100) == 5); // expected 6, nothing known past 5
+    s.note_last_seq(9);
+    CHECK(s.last_missing(100) == 9);
+    const auto far = packet(20);
+    CHECK(s.offer(20, far) == Offer::TooFar); // dropped, so missing
+    CHECK(s.last_missing(100) == 20);
+    CHECK(s.last_missing(15) == 15);
+}
+
 TEST_CASE("sequencer: capacity must be a power of two", "[net]") {
     CHECK_THROWS_AS(StreamSequencer(0), std::invalid_argument);
     CHECK_THROWS_AS(StreamSequencer(1), std::invalid_argument);

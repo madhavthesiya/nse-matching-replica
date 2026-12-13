@@ -64,8 +64,7 @@ The sequencer is the arbitration between the two lines:
 - **Gaps:**
   - A *gap* is open while something beyond `expected` is known to exist: a held packet, or a heartbeat that announced a higher sequence number.
   - The receiver counts gaps and times how long each stays open.
-  - Version A has no recovery, so a message lost on *both* lines leaves its stream stuck at that gap. The receiver says so and still applies nothing wrongly.
-  - Tick recovery (PR 4.4) and snapshots (PR 4.5) fix this.
+  - A message lost on *both* lines needs tick recovery over TCP ([recovery.md](recovery.md)). Without a recovery server, the stream stays stuck at that gap; the receiver says so and still applies nothing wrongly.
 
 ### What "latency" means here
 
@@ -97,18 +96,20 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
   - then every instrument's final book (hash and order count).
   
   A stream's hash depends only on that stream's messages, so the comparison holds even though the receiver interleaves the streams in its own arrival order.
-- **`scripts/feed_run.sh`**: five scenarios on the real feed, written to `results/stage4-udp-run.txt`:
+- **`scripts/feed_run.sh`**: seven scenarios on the real feed, written to `results/stage4-udp-run.txt`. Tick recovery is on in all but scenario 4:
   1. lossless;
   2. line A faulty (5% drops, bursts of 16, 2% duplicates, 2% reordering), B clean;
   3. line A silent;
-  4. both lines losing 1%, which must get stuck with nothing applied wrongly;
-  5. full speed, reported only.
+  4. both lines losing 1% with no recovery, which must get stuck with nothing applied wrongly;
+  5. both lines losing 1%, with recovery;
+  6. heavy loss on both lines, with recovery;
+  7. full speed, reported only.
 - **Unit tests** (`tests/unit/test_net_parts.cpp`, tag `[net]`):
   - the sequencer: every row of the table above, plus two lossy, reordering lines merged over 5 seeds;
   - fault rates and repeatability;
   - the pacer, the feed-file index, the send-time table, and the verifier itself.
 - **Loopback tests** (`tests/unit/test_net_loopback.cpp`, tag `[loopback]`): a real sender and receiver in one process, on their own groups and ports. One test has a faulty line A that B repairs; the other loses on both lines and must get stuck. If the machine has no loopback multicast, the tests are skipped with a message.
-- **Mutation check** (`scripts/mutation_check_stage4.sh`): 22 mutants in `src/net`.
+- **Mutation check** (`scripts/mutation_check_stage4.sh`): 34 mutants in `src/net` (22 for the lines, 12 for recovery).
   - Left out on purpose: mutants that line B's copies would hide from every test, such as a sender that never releases reordered packets, or a receiver that ignores heartbeats. `feed_run.sh` is the check for those.
 
 ## Limits

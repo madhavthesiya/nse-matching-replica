@@ -10,11 +10,14 @@
 // table it measures one-way latency: from the sender taking a packet off its schedule to
 // the receiver having applied it to the book.
 //
-// Version A has no recovery: a message lost on BOTH lines leaves its stream stuck at the
-// gap (counted and reported). Tick recovery and snapshots come in PRs 4.4 and 4.5.
+// A message lost on BOTH lines leaves a gap that only tick recovery can fill: with a
+// recovery port set, the receiver asks the recovery server for it over TCP
+// (net/recovery_client.hpp) and puts the answer through the same sequencer as the lines'
+// packets. Without one, the stream stays stuck at the gap (counted and reported).
 
 #include "feed/book_builder.hpp"
 #include "mtbt/messages.hpp"
+#include "net/recovery_client.hpp"
 #include "net/send_times.hpp"
 #include "net/sequencer.hpp"
 #include "net/udp.hpp"
@@ -22,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -37,10 +41,13 @@ struct ReceiverConfig {
     std::size_t ring = 1 << 16;                 // sequencer capacity per stream
     std::int64_t idle_exit = 1'000'000'000;     // ns without a packet, after the first, before giving up
     std::int64_t start_timeout = 30'000'000'000; // ns to wait for the first packet
+    std::int64_t max_run = 0;                   // ns; stop after this long whatever happens; 0: no limit
     // When set (index 0 unused): stop as soon as every stream has applied this far.
     std::vector<std::int32_t> expect_last_seq;
     bool record_states = false;                 // keep each stream's hash after every message
     std::string send_times;                     // the sender's send-time table; empty: no latency
+    std::uint16_t recovery_port = 0;            // the tick-recovery server; 0: no recovery
+    RecoveryPolicy recovery;
 };
 
 struct StreamReport {
@@ -52,6 +59,8 @@ struct StreamReport {
     std::int64_t gap_ns_max = 0;      // the longest a gap stayed open
     std::int64_t gap_ns_total = 0;
     bool gap_open = false;            // still open at the end: lost on both lines
+    RecoveryCounters recovery;        // tick-recovery requests for this stream
+    std::size_t recovered = 0;        // messages whose first copy came over TCP
     std::vector<std::uint64_t> states; // states[seq - 1]: the stream's hash after message seq
 };
 
@@ -93,6 +102,12 @@ private:
     };
 
     void handle(const Socket& socket, std::span<const std::byte> bytes);
+    // A data packet, from a line or from tick recovery.
+    void on_data(std::int16_t stream, const mtbt::Packet& packet, std::span<const std::byte> bytes,
+                 std::int64_t received, bool recovered);
+    void update_gap(std::int16_t stream);
+    void ask_for_gaps(std::int64_t now);
+    bool poll_recovery(std::int64_t now);
     void apply(std::int16_t stream, const mtbt::Packet& packet);
     void apply_held(std::int16_t stream, std::span<const std::byte> packet);
     bool all_done() const noexcept;
@@ -103,6 +118,7 @@ private:
     std::vector<StreamSequencer> sequencers_; // index 0 unused (a 2-slot placeholder)
     std::vector<std::int64_t> gap_opened_at_;
     SendTimes send_times_;
+    std::optional<RecoveryClient> recovery_;
     int send_times_attempts_ = 0;
     ReceiverReport report_;
 };

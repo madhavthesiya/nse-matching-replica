@@ -3,6 +3,7 @@
 #include "mtbt/codec.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <sys/socket.h>
 #include <utility>
@@ -28,6 +29,9 @@ Receiver::Receiver(ReceiverConfig config)
         throw std::invalid_argument("receiver: no line to listen on");
     }
     report_.streams.resize(static_cast<std::size_t>(streams) + 1);
+    if (config_.recovery_port != 0) {
+        recovery_.emplace(config_.addresses.interface, config_.recovery_port, streams, config_.recovery);
+    }
     gap_opened_at_.assign(static_cast<std::size_t>(streams) + 1, 0);
     sequencers_.emplace_back(2);
     for (std::int16_t s = 1; s <= streams; ++s) {
@@ -107,31 +111,46 @@ void Receiver::handle(const Socket& socket, std::span<const std::byte> bytes) {
         return;
     }
     const auto s = static_cast<std::size_t>(socket.stream);
-    StreamSequencer& seq = sequencers_[s];
-    StreamReport& r = report_.streams[s];
     if (const auto* hb = std::get_if<mtbt::HeartbeatMsg>(&p.body)) {
-        ++r.heartbeats;
-        seq.note_last_seq(hb->last_seq);
+        ++report_.streams[s].heartbeats;
+        sequencers_[s].note_last_seq(hb->last_seq);
     } else if (std::holds_alternative<mtbt::ResponseMsg>(p.body)) {
         ++report_.unexpected;
         return;
     } else {
-        const Offer offer = seq.offer(p.header.seq, bytes);
-        if (send_times_ && (offer == Offer::Next || offer == Offer::Held)) {
-            const std::int64_t sent = send_times_.get(socket.stream, p.header.seq);
+        on_data(socket.stream, p, bytes, received, false);
+    }
+    update_gap(socket.stream);
+}
+
+void Receiver::on_data(std::int16_t stream, const mtbt::Packet& p, std::span<const std::byte> bytes,
+                       std::int64_t received, bool recovered) {
+    const auto s = static_cast<std::size_t>(stream);
+    StreamSequencer& seq = sequencers_[s];
+    const Offer offer = seq.offer(p.header.seq, bytes);
+    if (offer == Offer::Next || offer == Offer::Held) {
+        report_.streams[s].recovered += recovered ? 1 : 0;
+        if (send_times_) {
+            const std::int64_t sent = send_times_.get(stream, p.header.seq);
             if (sent > 0) {
                 report_.first_copy_ns.record(static_cast<std::uint64_t>(std::max<std::int64_t>(0, received - sent)));
             }
         }
-        if (offer == Offer::Next) {
-            apply(socket.stream, p);
-            seq.advance();
-            std::span<const std::byte> held;
-            while (seq.drain(held)) {
-                apply_held(socket.stream, held);
-            }
+    }
+    if (offer == Offer::Next) {
+        apply(stream, p);
+        seq.advance();
+        std::span<const std::byte> held;
+        while (seq.drain(held)) {
+            apply_held(stream, held);
         }
     }
+}
+
+void Receiver::update_gap(std::int16_t stream) {
+    const auto s = static_cast<std::size_t>(stream);
+    const StreamSequencer& seq = sequencers_[s];
+    StreamReport& r = report_.streams[s];
     // Gap timing: a gap is open while something beyond `expected` is known to exist.
     if (seq.has_gap() != r.gap_open) {
         const std::int64_t now = now_ns();
@@ -145,6 +164,34 @@ void Receiver::handle(const Socket& socket, std::span<const std::byte> bytes) {
         }
         r.gap_open = seq.has_gap();
     }
+}
+
+void Receiver::ask_for_gaps(std::int64_t now) {
+    for (std::size_t s = 1; s < sequencers_.size(); ++s) {
+        const auto stream = static_cast<std::int16_t>(s);
+        const StreamSequencer& seq = sequencers_[s];
+        if (seq.has_gap() && now - gap_opened_at_[s] >= recovery_->policy().gap_timeout &&
+            recovery_->may_request(stream, now)) {
+            // One request spans every hole up to the last one known, held packets included
+            // (they come back as duplicates): under the 10 ms rule, requests are the scarce
+            // resource, not bytes.
+            const std::int32_t cap = static_cast<std::int32_t>(
+                std::min<std::int64_t>(std::numeric_limits<std::int32_t>::max(),
+                                       static_cast<std::int64_t>(seq.expected()) + recovery_->policy().max_messages - 1));
+            recovery_->request(stream, seq.expected(), seq.last_missing(cap), now);
+        }
+    }
+}
+
+bool Receiver::poll_recovery(std::int64_t now) {
+    ask_for_gaps(now);
+    return recovery_->poll(now, [this](std::int16_t stream, std::span<const std::byte> packet) {
+        mtbt::Packet p;
+        if (mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok) {
+            on_data(stream, p, packet, send_times_ ? now_ns() : 0, true);
+            update_gap(stream);
+        }
+    });
 }
 
 ReceiverReport Receiver::run() {
@@ -173,6 +220,9 @@ ReceiverReport Receiver::run() {
             }
         }
         const std::int64_t now = now_ns();
+        if (recovery_ && poll_recovery(now)) {
+            any = true;
+        }
         if (any) {
             first = report_.started ? first : now;
             report_.started = true;
@@ -183,6 +233,9 @@ ReceiverReport Receiver::run() {
         } else if (report_.started ? now - last >= config_.idle_exit : now - start >= config_.start_timeout) {
             break;
         }
+        if (config_.max_run > 0 && now - start >= config_.max_run) {
+            break; // e.g. recovery that keeps returning packets that never fill the gap
+        }
     }
     report_.elapsed_ns = last - first;
     report_.book = book_.counters();
@@ -191,6 +244,9 @@ ReceiverReport Receiver::run() {
         StreamReport& r = report_.streams[s];
         r.sequencer = sequencers_[s].counters();
         r.highest_known = sequencers_[s].highest_known();
+        if (recovery_) {
+            r.recovery = recovery_->counters(static_cast<std::int16_t>(s));
+        }
         stuck = stuck || r.gap_open;
     }
     for (const Socket& socket : sockets_) {

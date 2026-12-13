@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Stage 4 UDP run: sends the sample's MTBT feed over loopback multicast (apps/mtbt_sender) to
 # a receiver (apps/mtbt_receiver, Version A) and checks the receiver's book after every
-# message against the feed file. Writes results/stage4-udp-run.txt.
+# message against the feed file. Tick recovery over TCP (docs/recovery.md) is on in every
+# scenario but 4, as it would be in production: the kernel may drop packets on a busy
+# machine, on both lines at once, and the report says how much recovery was needed.
+# Writes results/stage4-udp-run.txt.
 #
 # Needs the feed from scripts/encoder_check.sh in $FEED_DIR (default ~/scratch/feed).
 # Scenarios:
 #   1 lossless                       must complete, every state equal
-#   2 line A faulty, line B clean    must complete: B repairs every loss on A
-#   3 line A silent, line B clean    must complete from B alone
-#   4 both lines lose 1%             must NOT complete (Version A has no recovery yet), and
-#                                    what it did apply must still be right (0 mismatches)
-#   5 lossless at full speed         reported only: on a busy laptop with the default
+#   2 line A faulty, line B clean    must complete: B repairs the losses on A
+#   3 line A silent, line B clean    must complete from B (recovery only for kernel drops)
+#   4 both lines lose 1%, no         must NOT complete: a message lost on both lines needs
+#     recovery                       recovery; what was applied must still be right
+#   5 both lines lose 1%, recovery   must complete: tick recovery fills every gap
+#   6 heavy loss on both lines,      must complete: 5% drops, bursts of 16, duplicates and
+#     recovery                       reordering on BOTH lines
+#   7 full speed, recovery           reported only: on a busy laptop with the default
 #                                    receive buffer, the kernel may drop packets
 # The machine info (with git_dirty) is taken before anything is written.
 set -euo pipefail
@@ -33,6 +39,9 @@ sha=$(git rev-parse --short=12 HEAD)
 rx=./build/release/apps/mtbt_receiver
 tx=./build/release/apps/mtbt_sender
 failed=0
+port=${RECOVERY_PORT:-33000}
+rec_rx=(--recovery-port "$port")
+rec_tx=(--recovery-port "$port" --serve-ms 1500)
 
 # run NAME EXPECT RECEIVER_ARGS -- SENDER_ARGS; EXPECT is pass, stuck or report.
 run() {
@@ -76,13 +85,18 @@ run() {
   cat "$tmp/machine.json"
   echo "net.core.rmem_max = $(cat /proc/sys/net/core/rmem_max)"
   echo
-  run "1 lossless, 100k msgs/s" pass -- --pace rate:100000
-  run "2 line A faulty (5% drop, bursts of 16, 2% dup, 2% reorder), line B clean" pass -- \
-    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7
-  run "3 line A silent, line B clean" pass -- --pace rate:100000 --faults-a drop=1
-  run "4 both lines lose 1% (independently)" stuck --idle-ms 1000 -- \
+  run "1 lossless, 100k msgs/s" pass "${rec_rx[@]}" -- --pace rate:100000 "${rec_tx[@]}"
+  run "2 line A faulty (5% drop, bursts of 16, 2% dup, 2% reorder), line B clean" pass "${rec_rx[@]}" -- \
+    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 "${rec_tx[@]}"
+  run "3 line A silent, line B clean" pass "${rec_rx[@]}" -- --pace rate:100000 --faults-a drop=1 "${rec_tx[@]}"
+  run "4 both lines lose 1% (independently), no recovery" stuck --idle-ms 1000 -- \
     --pace rate:100000 --faults-a drop=0.01,seed=1 --faults-b drop=0.01,seed=2
-  run "5 lossless, full speed" report -- --pace max
+  run "5 both lines lose 1% (independently), tick recovery" pass "${rec_rx[@]}" -- \
+    --pace rate:100000 --faults-a drop=0.01,seed=1 --faults-b drop=0.01,seed=2 "${rec_tx[@]}"
+  run "6 both lines: 5% drop, bursts of 16, 2% dup, 2% reorder; tick recovery" pass "${rec_rx[@]}" -- \
+    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 \
+    --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 "${rec_tx[@]}"
+  run "7 lossless, full speed, tick recovery" report "${rec_rx[@]}" -- --pace max "${rec_tx[@]}"
   if [[ $failed == 0 ]]; then echo "ALL SCENARIOS PASS"; else echo "SOME SCENARIOS FAILED"; fi
 } >"$tmp/stage4-udp-run.txt"
 cp "$tmp/stage4-udp-run.txt" results/

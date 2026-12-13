@@ -203,6 +203,9 @@ SenderStats run_sender(const FeedFile& feed, const SenderConfig& config) {
             stats.total_late_ns += late;
             send_times.set(r.stream, r.seq, now);
             a.take(index);
+            if (config.recovery != nullptr) {
+                config.recovery->publish(r.stream, r.seq);
+            }
         } else {
             b.take(index);
         }

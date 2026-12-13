@@ -7,13 +7,19 @@
 //
 // Faults (per line): drop=P, burst=PxLENGTH, dup=P, reorder=PxDEPTH, seed=N.
 // Pace: max | rate:MSGS_PER_SEC | realtime:SPEED (gaps over --max-gap-ms are cut).
+// With --recovery-port, a tick-recovery server (src/net/recovery_server.hpp) runs alongside,
+// resending only what the lines have carried, and keeps serving --serve-ms after the end.
 
+#include "net/recovery_server.hpp"
 #include "net/sender.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 using namespace nse::net;
 
@@ -99,6 +105,8 @@ int main(int argc, char** argv) {
     std::string faults_a;
     std::string faults_b;
     std::string fault_log;
+    int recovery_port = 0;
+    double serve_ms = 3'000;
     SenderConfig config;
     config.send_times = "/dev/shm/nse-mtbt-send-times";
     try {
@@ -129,12 +137,16 @@ int main(int argc, char** argv) {
                 config.linger_heartbeats = static_cast<int>(number(argv[++i], arg));
             } else if (arg == "--interface" && more) {
                 config.addresses.interface = argv[++i];
+            } else if (arg == "--recovery-port" && more) {
+                recovery_port = static_cast<int>(number(argv[++i], arg));
+            } else if (arg == "--serve-ms" && more) {
+                serve_ms = number(argv[++i], arg);
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--feed FILE] [--pace max|rate:N|realtime:SPEED] [--max-gap-ms MS]\n"
                              "          [--b-delay-us US] [--faults-a SPEC] [--faults-b SPEC] [--fault-log FILE]\n"
                              "          [--send-times PATH | --no-send-times] [--heartbeat-ms MS] [--linger N]\n"
-                             "          [--interface ADDR]\n"
+                             "          [--interface ADDR] [--recovery-port PORT [--serve-ms MS]]\n"
                              "  fault SPEC: drop=P,burst=PxLEN,dup=P,reorder=PxDEPTH,seed=N\n",
                              argv[0]);
                 return 2;
@@ -148,6 +160,15 @@ int main(int argc, char** argv) {
         std::printf("mtbt_sender: %zu packets on %d streams from %s\n", feed.size(), feed.streams(), feed_path.c_str());
         std::printf("  pace %s, line B delay %lld us\n", pace.c_str(),
                     static_cast<long long>(config.line_b_delay / 1000));
+        std::unique_ptr<RecoveryServer> recovery;
+        if (recovery_port > 0) {
+            recovery = std::make_unique<RecoveryServer>(feed, config.addresses.interface,
+                                                        static_cast<std::uint16_t>(recovery_port));
+            recovery->start();
+            config.recovery = recovery.get();
+            std::printf("  tick recovery on %s:%d\n", config.addresses.interface.c_str(), recovery_port);
+        }
+        std::fflush(stdout);
         const SenderStats stats = run_sender(feed, config);
         print_line("A", stats.line[0]);
         print_line("B", stats.line[1]);
@@ -170,6 +191,20 @@ int main(int argc, char** argv) {
                     << '\n';
             }
             std::printf("  %zu faults logged to %s\n", stats.faults.size(), fault_log.c_str());
+        }
+        if (recovery) {
+            // Receivers may still be recovering the last gaps: keep serving for a while.
+            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<std::int64_t>(serve_ms * 1e3)));
+            recovery->stop();
+            const RecoveryServerStats r = recovery->stats();
+            std::printf("  recovery: %zu connections (%zu refused, %zu closed for no request), %zu requests, "
+                        "%zu served, %zu messages resent\n",
+                        r.connections, r.refused_connections, r.deadline_closed, r.requests, r.served, r.messages);
+            for (int k = 0; k < static_cast<int>(Refusal::kCount); ++k) {
+                if (r.refusals[k] > 0) {
+                    std::printf("    refused (%s): %zu\n", to_string(static_cast<Refusal>(k)), r.refusals[k]);
+                }
+            }
         }
         return 0;
     } catch (const std::exception& e) {
