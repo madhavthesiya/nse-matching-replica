@@ -1,6 +1,6 @@
 #pragma once
 
-// The feed receiver, Version A (Stage 4): one thread does everything. It joins both lines
+// The feed receiver (Stage 4). Version A: one thread does everything. It joins both lines
 // of every stream, busy-polls the sockets without blocking, puts each stream's packets back
 // in order (net/sequencer.hpp: the first copy of each message wins, the other line's copy
 // is dropped as a duplicate) and applies them to a BookBuilder, the receiver's book.
@@ -14,6 +14,12 @@
 // recovery port set, the receiver asks the recovery server for it over TCP
 // (net/recovery_client.hpp) and puts the answer through the same sequencer as the lines'
 // packets. Without one, the stream stays stuck at the gap (counted and reported).
+//
+// Version B (config.pipeline): a second thread only receives. It stamps each datagram and
+// hands it through an SPSC ring (net/spsc_ring.hpp) to the calling thread, which does
+// everything else exactly as Version A does. Either thread can be pinned to a CPU. The
+// receiving thread never drops: when the ring is full it waits (counted), and the kernel's
+// receive buffer absorbs the burst.
 
 #include "feed/book_builder.hpp"
 #include "mtbt/messages.hpp"
@@ -52,6 +58,11 @@ struct ReceiverConfig {
     // Ask for a snapshot instead of ticks when a stream is this many messages behind, or
     // has applied nothing yet (a late join). 0: never ask for snapshots.
     std::int32_t snapshot_behind = 0;
+    // Version B: a receiving thread feeds the applying (calling) thread through a ring.
+    bool pipeline = false;
+    std::size_t pipeline_ring = 1 << 16;        // slots of 64 bytes; a power of two
+    int rx_cpu = -1;                            // pin the receiving thread; -1: no pin
+    int apply_cpu = -1;                         // pin the calling thread during run(); -1: no pin
 };
 
 struct StreamReport {
@@ -79,6 +90,8 @@ struct ReceiverReport {
     std::size_t decode_errors = 0;
     std::size_t wrong_stream = 0;      // a packet whose header names another stream
     std::size_t unexpected = 0;        // decodable but not a feed message (a TCP response)
+    std::size_t ring_full = 0;         // Version B: times the receiving thread found the ring full
+    int rx_cpus = 0;                   // Version B: CPUs the receiving thread may run on
     std::uint64_t kernel_drops[2] = {0, 0};
     int rcvbuf_granted = 0;
     timing::Histogram first_copy_ns;   // send -> first copy received (either line)
@@ -98,6 +111,7 @@ public:
     Receiver& operator=(const Receiver&) = delete;
 
     // Receives until done (expected seqs reached), idle, or the start timeout. Call once.
+    // With apply_cpu set, the calling thread is pinned during the run, then restored.
     ReceiverReport run();
 
     const feed::BookBuilder& book() const noexcept { return book_; }
@@ -109,7 +123,21 @@ private:
         std::int16_t stream;
     };
 
-    void handle(const Socket& socket, std::span<const std::byte> bytes);
+    // The loop's clock: when it started, and the first and last pass with any activity.
+    struct RunClock {
+        std::int64_t start = 0;
+        std::int64_t first = 0;
+        std::int64_t last = 0;
+    };
+
+    ReceiverReport run_single();
+    ReceiverReport run_pipeline();
+    // After a pass of either loop: polls recovery; true when the run is over.
+    bool pass_done(bool any, std::int64_t now, RunClock& clock);
+    ReceiverReport finish(const RunClock& clock);
+    // received: when the datagram was taken off the socket (0 if not measured).
+    void on_datagram(std::size_t socket, std::span<const std::byte> bytes, std::int64_t received);
+    void handle(const Socket& socket, std::span<const std::byte> bytes, std::int64_t received);
     // A data packet, from a line or from tick recovery.
     void on_data(std::int16_t stream, const mtbt::Packet& packet, std::span<const std::byte> bytes,
                  std::int64_t received, bool recovered);

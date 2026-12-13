@@ -30,8 +30,16 @@ add_executable(unit_tests
   unit/test_net_parts.cpp
   unit/test_net_loopback.cpp
   unit/test_net_recovery.cpp
-  unit/test_net_snapshot.cpp)
+  unit/test_net_snapshot.cpp
+  unit/test_spsc.cpp
+  unit/test_net_pipeline.cpp)
 target_link_libraries(unit_tests PRIVATE nse_testkit nse_data nse_replay nse_timing nse_mtbt nse_feed nse_net Catch2::Catch2WithMain nse_warnings)
 
 include(Catch)
-catch_discover_tests(unit_tests)
+# Under ThreadSanitizer the binary only starts under setarch -R (see ci.yml), so it cannot be
+# run at build time to list its tests: list them when ctest runs instead.
+if(CMAKE_CXX_FLAGS MATCHES "sanitize=thread")
+  catch_discover_tests(unit_tests DISCOVERY_MODE PRE_TEST)
+else()
+  catch_discover_tests(unit_tests)
+endif()

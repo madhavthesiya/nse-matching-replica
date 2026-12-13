@@ -7,6 +7,8 @@
 // With --verify, it stops as soon as every stream is complete, then checks the book after
 // every message against the feed file (src/net/verify.hpp). Exit status 0 only if the run is
 // complete (and, with --verify, every check passes).
+// With --pipeline, Version B: a receiving thread feeds the applying thread through an SPSC
+// ring; --rx-cpu and --apply-cpu pin them.
 // With --snapshot-behind N (and --recovery-port), a stream that joined late or fell N
 // messages behind loads a snapshot instead of asking for every tick.
 
@@ -97,6 +99,14 @@ int main(int argc, char** argv) {
                 config.recovery_port = static_cast<std::uint16_t>(std::stoi(argv[++i]));
             } else if (arg == "--gap-timeout-us" && more) {
                 config.recovery.gap_timeout = std::stoll(argv[++i]) * 1'000;
+            } else if (arg == "--pipeline") {
+                config.pipeline = true;
+            } else if (arg == "--pipeline-ring" && more) {
+                config.pipeline_ring = static_cast<std::size_t>(std::stoull(argv[++i]));
+            } else if (arg == "--rx-cpu" && more) {
+                config.rx_cpu = std::stoi(argv[++i]);
+            } else if (arg == "--apply-cpu" && more) {
+                config.apply_cpu = std::stoi(argv[++i]);
             } else if (arg == "--max-run-s" && more) {
                 config.max_run = static_cast<std::int64_t>(std::stod(argv[++i]) * 1e9);
             } else if (arg == "--snapshot-behind" && more) {
@@ -106,7 +116,8 @@ int main(int argc, char** argv) {
                              "usage: %s [--master CSV] [--verify FEED] [--lines ab|a|b] [--rcvbuf BYTES]\n"
                              "          [--ring N] [--idle-ms MS] [--start-timeout-s S] [--max-run-s S]\n"
                              "          [--send-times PATH | --no-send-times] [--interface ADDR]\n"
-                             "          [--recovery-port PORT [--gap-timeout-us US] [--snapshot-behind N]]\n",
+                             "          [--recovery-port PORT [--gap-timeout-us US] [--snapshot-behind N]]\n"
+                             "          [--pipeline [--pipeline-ring N] [--rx-cpu CPU] [--apply-cpu CPU]]\n",
                              argv[0]);
                 return 2;
             }
@@ -123,8 +134,8 @@ int main(int argc, char** argv) {
         }
         const std::vector<std::int16_t> stream_of_token = config.stream_of_token;
         Receiver receiver(config);
-        std::printf("mtbt_receiver: listening on line%s %s%s\n", config.line_a && config.line_b ? "s" : "",
-                    config.line_a ? "A" : "", config.line_b ? "B" : "");
+        std::printf("mtbt_receiver: listening on line%s %s%s; Version %s\n", config.line_a && config.line_b ? "s" : "",
+                    config.line_a ? "A" : "", config.line_b ? "B" : "", config.pipeline ? "B (two threads)" : "A");
         std::fflush(stdout);
         const ReceiverReport report = receiver.run();
 
@@ -132,6 +143,10 @@ int main(int argc, char** argv) {
         std::printf("  datagrams: line A %zu, line B %zu; decode errors %zu, wrong stream %zu, unexpected %zu\n",
                     report.datagrams[0], report.datagrams[1], report.decode_errors, report.wrong_stream,
                     report.unexpected);
+        if (config.pipeline) {
+            std::printf("  ring: %zu slots, found full %zu times; CPUs: receiving %d, applying %d (-1: not pinned)\n",
+                        config.pipeline_ring, report.ring_full, config.rx_cpu, config.apply_cpu);
+        }
         std::printf("  kernel drops (receive buffer full): line A %llu, line B %llu\n",
                     static_cast<unsigned long long>(report.kernel_drops[0]),
                     static_cast<unsigned long long>(report.kernel_drops[1]));

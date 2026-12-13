@@ -27,6 +27,16 @@
       }
     },
     {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "ThreadSanitizer (threaded tests; run under setarch -R, see ci.yml)",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-O1 -fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread"
+      }
+    },
+    {
       "name": "release",
       "inherits": "base",
       "displayName": "Release -O2 (benchmarks; debug info kept for perf)",
@@ -69,6 +79,7 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
     { "name": "release", "configurePreset": "release" },
     { "name": "release-native", "configurePreset": "release-native" },
     { "name": "release-o3", "configurePreset": "release-o3" },

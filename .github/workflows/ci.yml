@@ -29,3 +29,24 @@ jobs:
 
       # Real NSE data never enters CI. Replication tests run on a synthetic
       # NSE-format sample generated from the Stage 1 random generator (added in Stage 2).
+
+  # The threads (SPSC ring, Version B receiver, recovery server) under ThreadSanitizer.
+  # Only the threaded tests: TSan slows everything ~10x.
+  tsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure
+        run: cmake --preset tsan -DNSE_WERROR=ON
+
+      - name: Build
+        run: cmake --build --preset tsan --target unit_tests
+
+      # setarch -R: no address randomisation for this process. TSan's fixed memory layout
+      # does not fit recent kernels' ASLR ("unexpected memory mapping"); this needs no root.
+      - name: Test the threaded parts
+        run: setarch "$(uname -m)" -R ./build/tsan/tests/unit_tests "[spsc],[pipeline],[recovery],[snapshot]"

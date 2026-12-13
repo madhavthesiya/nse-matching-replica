@@ -1,0 +1,119 @@
+# Stage 4.7 SPSC ring layouts: bench/bench_spsc.cpp (release preset)
+# A SMOKE RUN on the shared laptop (WSL2 vCPUs on a hybrid P/E-core chip), not a
+# quiet-machine measurement. 3 repetitions each; mean, median and stddev shown.
+# Floating: threads not pinned. Pinned: NSE_BENCH_CPUS=2,4 (producer 2, consumer 4).
+
+## Machine
+{
+  "timestamp_utc": "2026-12-13T08:50:17Z",
+  "git_sha": "4df90e8201aa",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835316,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Floating
+2026-12-13T08:50:17+00:00
+Running ./build/release/bench/bench_spsc
+Run on (18 X 2995.2 MHz CPU s)
+CPU Caches:
+  L1 Data 48 KiB (x9)
+  L1 Instruction 64 KiB (x9)
+  L2 Unified 2048 KiB (x9)
+  L3 Unified 18432 KiB (x1)
+Load Average: 6.32, 8.30, 8.90
+---------------------------------------------------------------------------------------------------------
+Benchmark                                              Time             CPU   Iterations items_per_second
+---------------------------------------------------------------------------------------------------------
+throughput/one-line/uncached/real_time_mean         53.4 ms         53.2 ms            3       19.7812M/s
+throughput/one-line/uncached/real_time_median       51.6 ms         51.4 ms            3       20.3358M/s
+throughput/one-line/uncached/real_time_stddev       5.56 ms         5.57 ms            3       1.97376M/s
+throughput/one-line/uncached/real_time_cv          10.41 %         10.47 %             3            9.98%
+throughput/one-line/cached/real_time_mean           85.3 ms         85.1 ms            3       12.2957M/s
+throughput/one-line/cached/real_time_median         84.7 ms         84.5 ms            3        12.383M/s
+throughput/one-line/cached/real_time_stddev         1.23 ms         1.24 ms            3       176.568k/s
+throughput/one-line/cached/real_time_cv             1.45 %          1.45 %             3            1.44%
+throughput/64B/uncached/real_time_mean              55.6 ms         58.8 ms            3       18.9035M/s
+throughput/64B/uncached/real_time_median            55.1 ms         58.8 ms            3       19.0199M/s
+throughput/64B/uncached/real_time_stddev            2.80 ms         1.10 ms            3       941.805k/s
+throughput/64B/uncached/real_time_cv                5.03 %          1.87 %             3            4.98%
+throughput/64B/cached/real_time_mean                20.4 ms         22.2 ms            3       52.8062M/s
+throughput/64B/cached/real_time_median              21.4 ms         23.2 ms            3       48.9355M/s
+throughput/64B/cached/real_time_stddev              4.05 ms         4.40 ms            3        11.374M/s
+throughput/64B/cached/real_time_cv                 19.82 %         19.88 %             3           21.54%
+throughput/128B/cached/real_time_mean               27.5 ms         29.9 ms            3       38.4295M/s
+throughput/128B/cached/real_time_median             27.1 ms         29.4 ms            3        38.655M/s
+throughput/128B/cached/real_time_stddev             3.30 ms         3.60 ms            3       4.53827M/s
+throughput/128B/cached/real_time_cv                12.00 %         12.03 %             3           11.81%
+----------------------------------------------------------------------------------------
+Benchmark                                              Time             CPU   Iterations
+----------------------------------------------------------------------------------------
+round_trip/one-line/uncached/real_time_mean         1426 ns         1556 ns            3
+round_trip/one-line/uncached/real_time_median       1395 ns         1522 ns            3
+round_trip/one-line/uncached/real_time_stddev       99.1 ns          108 ns            3
+round_trip/one-line/uncached/real_time_cv           6.95 %          6.95 %             3
+round_trip/64B/cached/real_time_mean                 830 ns          905 ns            3
+round_trip/64B/cached/real_time_median               815 ns          889 ns            3
+round_trip/64B/cached/real_time_stddev              56.8 ns         62.0 ns            3
+round_trip/64B/cached/real_time_cv                  6.85 %          6.85 %             3
+round_trip/128B/cached/real_time_mean                858 ns          936 ns            3
+round_trip/128B/cached/real_time_median              857 ns          935 ns            3
+round_trip/128B/cached/real_time_stddev             23.5 ns         25.6 ns            3
+round_trip/128B/cached/real_time_cv                 2.74 %          2.74 %             3
+
+## Pinned to vCPUs 2 and 4
+2026-12-13T08:50:34+00:00
+Running ./build/release/bench/bench_spsc
+Run on (18 X 2995.2 MHz CPU s)
+CPU Caches:
+  L1 Data 48 KiB (x9)
+  L1 Instruction 64 KiB (x9)
+  L2 Unified 2048 KiB (x9)
+  L3 Unified 18432 KiB (x1)
+Load Average: 5.36, 7.99, 8.79
+---------------------------------------------------------------------------------------------------------
+Benchmark                                              Time             CPU   Iterations items_per_second
+---------------------------------------------------------------------------------------------------------
+throughput/one-line/uncached/real_time_mean         44.8 ms         48.6 ms            3       23.4358M/s
+throughput/one-line/uncached/real_time_median       44.1 ms         47.8 ms            3       23.8013M/s
+throughput/one-line/uncached/real_time_stddev       1.59 ms         1.74 ms            3       817.909k/s
+throughput/one-line/uncached/real_time_cv           3.56 %          3.59 %             3            3.49%
+throughput/one-line/cached/real_time_mean           74.3 ms         80.8 ms            3       14.1366M/s
+throughput/one-line/cached/real_time_median         74.9 ms         81.5 ms            3       13.9995M/s
+throughput/one-line/cached/real_time_stddev         3.45 ms         3.76 ms            3       664.493k/s
+throughput/one-line/cached/real_time_cv             4.64 %          4.65 %             3            4.70%
+throughput/64B/uncached/real_time_mean              52.7 ms         57.2 ms            3       20.1142M/s
+throughput/64B/uncached/real_time_median            53.8 ms         58.5 ms            3       19.4771M/s
+throughput/64B/uncached/real_time_stddev            6.57 ms         7.14 ms            3       2.60539M/s
+throughput/64B/uncached/real_time_cv               12.47 %         12.48 %             3           12.95%
+throughput/64B/cached/real_time_mean                19.1 ms         20.6 ms            3       55.0603M/s
+throughput/64B/cached/real_time_median              19.5 ms         21.1 ms            3        53.688M/s
+throughput/64B/cached/real_time_stddev              1.39 ms         1.51 ms            3       4.13347M/s
+throughput/64B/cached/real_time_cv                  7.27 %          7.30 %             3            7.51%
+throughput/128B/cached/real_time_mean               21.7 ms         22.7 ms            3       48.2294M/s
+throughput/128B/cached/real_time_median             21.9 ms         22.8 ms            3       47.8909M/s
+throughput/128B/cached/real_time_stddev            0.511 ms        0.315 ms            3       1.14297M/s
+throughput/128B/cached/real_time_cv                 2.35 %          1.39 %             3            2.37%
+----------------------------------------------------------------------------------------
+Benchmark                                              Time             CPU   Iterations
+----------------------------------------------------------------------------------------
+round_trip/one-line/uncached/real_time_mean          824 ns          895 ns            3
+round_trip/one-line/uncached/real_time_median        759 ns          828 ns            3
+round_trip/one-line/uncached/real_time_stddev        114 ns          118 ns            3
+round_trip/one-line/uncached/real_time_cv          13.89 %         13.15 %             3
+round_trip/64B/cached/real_time_mean                 802 ns          825 ns            3
+round_trip/64B/cached/real_time_median               784 ns          824 ns            3
+round_trip/64B/cached/real_time_stddev              58.1 ns         41.4 ns            3
+round_trip/64B/cached/real_time_cv                  7.24 %          5.01 %             3
+round_trip/128B/cached/real_time_mean                712 ns          712 ns            3
+round_trip/128B/cached/real_time_median              705 ns          705 ns            3
+round_trip/128B/cached/real_time_stddev             43.8 ns         43.8 ns            3
+round_trip/128B/cached/real_time_cv                 6.16 %          6.15 %             3

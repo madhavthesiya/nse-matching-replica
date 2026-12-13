@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp
        src/net/sequencer.cpp src/net/sequencer.hpp src/net/faults.cpp src/net/pacer.cpp src/net/feed_file.cpp
        src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp src/net/recovery_server.cpp
-       src/net/recovery_client.cpp src/net/snapshot_store.cpp"
+       src/net/recovery_client.cpp src/net/snapshot_store.cpp src/net/spsc_ring.hpp"
 C=src/mtbt/codec.cpp
 H=src/mtbt/codec.hpp
 M=src/mtbt/master.cpp
@@ -28,6 +28,7 @@ VF=src/net/verify.cpp
 RS=src/net/recovery_server.cpp
 RC=src/net/recovery_client.cpp
 SS=src/net/snapshot_store.cpp
+SR=src/net/spsc_ring.hpp
 TESTS="[mtbt],[feed],[net]"
 
 if ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
@@ -74,6 +75,43 @@ PY
     caught=$((caught+1)); echo "CAUGHT $name ($(grep -c 'FAILED' "$B"/test.log) failures)"
   fi
 }
+
+# Memory-ordering mutants: x86 keeps stores in order, so an ordinary test cannot see a
+# missing release or acquire. ThreadSanitizer can: it reports the slot access as a data race.
+# These build the tsan preset and run the threaded tests there. TSAN=0 skips them.
+run_tsan() {
+  local name="$1" file="$2" from="$3" to="$4" tests="$5"
+  case "$name" in *"${ONLY:-}"*) ;; *) return ;; esac
+  [ "${TSAN:-1}" = 0 ] && return
+  restore; total=$((total+1))
+  python3 - "$file" "$from" "$to" <<'PY'
+import sys
+path, old, new = sys.argv[1:4]
+text = open(path).read()
+if old not in text:
+    sys.exit(3)
+open(path, "w").write(text.replace(old, new, 1))
+PY
+  if [ $? -ne 0 ]; then echo "SKIP   $name (pattern not found)"; return; fi
+  if ! cmake --build --preset tsan --target unit_tests >"$B"/build.log 2>&1; then
+    echo "BUILD  $name (the mutant does not compile: fix the mutant)"; return
+  fi
+  timeout 300 setarch "$(uname -m)" -R ./build/tsan/tests/unit_tests "$tests" >"$B"/test.log 2>&1
+  local status=$?
+  if [ $status -eq 0 ]; then
+    echo "MISSED $name (ThreadSanitizer)"
+  else
+    caught=$((caught+1))
+    echo "CAUGHT $name (ThreadSanitizer: $(grep -c 'WARNING: ThreadSanitizer' "$B"/test.log) reports, $(grep -c 'FAILED' "$B"/test.log) failures)"
+  fi
+}
+if [ "${TSAN:-1}" != 0 ]; then
+  cmake --preset tsan >/dev/null 2>&1
+  if ! cmake --build --preset tsan --target unit_tests >/dev/null 2>&1 ||
+     ! setarch "$(uname -m)" -R ./build/tsan/tests/unit_tests "[spsc],[pipeline]" >/dev/null 2>&1; then
+    echo "the unmodified code must pass under ThreadSanitizer first (or run with TSAN=0)"; exit 1
+  fi
+fi
 
 run "big-endian writes"           $C 'bits >> (8 * i)'  'bits >> (8 * (sizeof(T) - 1 - i))'
 run "sides swapped"               $C "side == Side::Buy ? 'B' : 'S'" "side == Side::Buy ? 'S' : 'B'"
@@ -210,4 +248,28 @@ run "receiver: stale snapshot loaded"     $RX 'if (header.last_seq < seq.expecte
 run "receiver: skipped range one short"   $RX 'r.skipped_ranges.emplace_back(first, header.last_seq - 1);' 'r.skipped_ranges.emplace_back(first, header.last_seq - 2);'
 run "verify: skipped not counted"         $VF '            ++v.states_skipped;
             continue;' '            continue;'
+# The SPSC ring and Version B. Not here: a receiving thread that drops a datagram when the
+# ring is full (instead of waiting). In a test the ring is almost never full at 20K msgs/s,
+# and line B's copy or recovery would hide the loss anyway.
+run "ring: full not noticed"              $SR '            if (tail - refresh_head() == capacity_) {
+                return false;' '            if (false) {
+                return false;'
+run "ring: empty not noticed"             $SR '            if (head == refresh_tail()) {
+                return nullptr;' '            if (false) {
+                return nullptr;'
+run "ring: two slots share one index"     $SR 'mask_(capacity - 1)' 'mask_(capacity - 2)'
+run "pipeline: datagram length lost"      $RX 'd.length = static_cast<std::uint8_t>(n);' 'd.length = 0;'
+run "pipeline: every datagram on socket 0" $RX 'd.socket = static_cast<std::uint16_t>(i);' 'd.socket = 0;'
+run "pipeline: not stamped"               $RX 'd.received = now_ns();' 'd.received = 0;'
+run "pipeline: caller left pinned"        $RX '            pthread_setaffinity_np(pthread_self(), sizeof old_, &old_);' '            (void)old_;'
+run "pipeline: caller pinned before the receiving thread starts" $RX '        return run_pipeline(); // pins the caller itself' '        const ScopedPin early(config_.apply_cpu);
+        return run_pipeline(); // pins the caller itself'
+run_tsan "ring: slot published relaxed"   $SR 'tail_.store(tail + 1, std::memory_order_release);' 'tail_.store(tail + 1, std::memory_order_relaxed);' "[spsc]"
+run_tsan "ring: slot freed relaxed"       $SR 'head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release);' 'head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);' "[spsc]"
+run_tsan "ring: consumer reads tail relaxed" $SR 'tail_cache_ = tail_.load(std::memory_order_acquire);' 'tail_cache_ = tail_.load(std::memory_order_relaxed);' "[spsc]"
+run_tsan "ring: producer reads head relaxed" $SR 'head_cache_ = head_.load(std::memory_order_acquire);' 'head_cache_ = head_.load(std::memory_order_relaxed);' "[spsc]"
+run_tsan "pipeline: slot freed before it is read" $RX '            on_datagram(d->socket, std::span<const std::byte>(d->bytes, d->length), d->received);
+            ring.pop(); // the slot was read in place: free it only now' '            const Datagram copy = *d;
+            ring.pop();
+            on_datagram(d->socket, std::span<const std::byte>(d->bytes, d->length), copy.received);' "[pipeline]"
 echo "caught $caught of $total"

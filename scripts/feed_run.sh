@@ -23,6 +23,9 @@
 #                                    ticks since them, and checks every state after that
 #   9 as 6, with snapshots           must complete: a stream that falls 2000 messages
 #                                    behind asks for a snapshot instead of every tick
+#  10 as 9, Version B                must complete: two threads (receiving on CPU 2,
+#                                    applying on CPU 4) joined by the SPSC ring
+#  11 full speed, Version B          reported only, like 7
 # Snapshots are taken every 1 s of exchange time, not NSE's 30 s: the sample's feed spans
 # only 12 s of exchange time (the pre-open book is stamped 09:15:00, then 12 s of trading),
 # so at 30 s there would never be a snapshot. Before the first 1 s boundary (the first
@@ -126,6 +129,12 @@ run() {
   run "9 as 6, with snapshots when 2000 messages behind" pass "${rec_rx[@]}" --snapshot-behind 2000 -- \
     --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 \
     --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 "${rec_tx[@]}"
+  run "10 as 9, Version B (receiving thread on CPU 2, applying on CPU 4)" pass "${rec_rx[@]}" \
+    --snapshot-behind 2000 --pipeline --rx-cpu 2 --apply-cpu 4 -- \
+    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 \
+    --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 "${rec_tx[@]}"
+  run "11 lossless, full speed, Version B, tick recovery" report "${rec_rx[@]}" --pipeline --rx-cpu 2 --apply-cpu 4 -- \
+    --pace max "${rec_tx[@]}"
   if [[ $failed == 0 ]]; then echo "ALL SCENARIOS PASS"; else echo "SOME SCENARIOS FAILED"; fi
 } >"$tmp/stage4-udp-run.txt"
 cp "$tmp/stage4-udp-run.txt" results/
