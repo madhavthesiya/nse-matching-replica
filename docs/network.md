@@ -200,7 +200,7 @@ both versions, pinned and floating:
 - **Order:** each repetition runs every configuration once, rotated, with an A/A pair for the noise floor, the method of Stage 3's `bench_compare.sh`.
 - **Full speed:** the kernel's default receive buffer against a 32 MB one, for kernel drops.
 - **Checks:** every run is verified message by message.
-- **Why not 100K msgs/s:** a smoke run showed the sender cannot hold it. Every `sendto` on loopback also runs the receive side's softirq on the sender's CPU, for both lines. A pinned sender peaked at 60–108K packets per line per second, so a 100K schedule finished seconds late: that measures a saturated sender, not a steady load.
+- **Why not 100K msgs/s:** the sender cannot hold it here. Every `sendto` on loopback also runs the receive side's softirq on the sender's CPU, for both lines. In the committed smoke run ([results/stage4-latency-smoke-2026-12-13-1b150c99f374.txt](../results/stage4-latency-smoke-2026-12-13-1b150c99f374.txt), one repetition on the shared laptop), the pinned sender reached 110–163K packets per line per second at full speed. On a 100K schedule its worst lateness was 0.41–2.70 s across the 11 configurations, so the tail would measure a saturated sender. At 25K it was 4.0–12.6 ms.
 
 ## How it is checked
 
