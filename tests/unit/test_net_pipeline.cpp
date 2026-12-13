@@ -111,6 +111,41 @@ TEST_CASE("Version B: line A faults repaired, every state equal, threads pinned 
     CHECK(report.applied_ns.count() == feed.size());
     CHECK(report.first_copy_ns.percentile(50) > 0); // stamped by the receiving thread
     CHECK(allowed_cpus() == cpus);                   // the caller's CPU set is back
+    if (cpus.size() >= 2) {
+        CHECK(report.rx_cpus == 1);
+    }
+}
+
+TEST_CASE("Version B: pinning only the applying thread leaves the receiving thread floating",
+          "[net][pipeline][loopback]") {
+    // A thread inherits its creator's CPU set. If the caller were pinned before the receiving
+    // thread started, both busy-polling threads would share the caller's one CPU.
+    const std::vector<int> cpus = allowed_cpus();
+    if (cpus.size() < 2) {
+        SKIP("needs at least 2 CPUs");
+    }
+    const FeedFile feed = test::random_feed(54, 1'000);
+    ReceiverConfig rc = pipeline_config(feed, 7);
+    if (!multicast_ok(rc)) {
+        SKIP("no loopback multicast on this machine");
+    }
+    rc.apply_cpu = cpus[1];
+    SenderConfig sc;
+    sc.addresses = test::test_addresses(7);
+    sc.send_times.clear();
+    sc.pace.mode = PaceMode::Rate;
+    sc.pace.rate = 20'000;
+    sc.linger_heartbeats = 2;
+    sc.linger_interval = 5'000'000;
+
+    Receiver receiver(rc);
+    std::thread tx([&] { run_sender(feed, sc); });
+    const ReceiverReport report = receiver.run();
+    tx.join();
+
+    CHECK(report.complete);
+    CHECK(report.rx_cpus == static_cast<int>(cpus.size()));
+    CHECK(allowed_cpus() == cpus);
 }
 
 TEST_CASE("Version B: tick recovery and snapshots run on the applying thread", "[net][pipeline][loopback]") {

@@ -91,6 +91,7 @@ struct ReceiverReport {
     std::size_t wrong_stream = 0;      // a packet whose header names another stream
     std::size_t unexpected = 0;        // decodable but not a feed message (a TCP response)
     std::size_t ring_full = 0;         // Version B: times the receiving thread found the ring full
+    int rx_cpus = 0;                   // Version B: CPUs the receiving thread may run on
     std::uint64_t kernel_drops[2] = {0, 0};
     int rcvbuf_granted = 0;
     timing::Histogram first_copy_ns;   // send -> first copy received (either line)

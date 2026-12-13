@@ -262,6 +262,8 @@ run "pipeline: datagram length lost"      $RX 'd.length = static_cast<std::uint8
 run "pipeline: every datagram on socket 0" $RX 'd.socket = static_cast<std::uint16_t>(i);' 'd.socket = 0;'
 run "pipeline: not stamped"               $RX 'd.received = now_ns();' 'd.received = 0;'
 run "pipeline: caller left pinned"        $RX '            pthread_setaffinity_np(pthread_self(), sizeof old_, &old_);' '            (void)old_;'
+run "pipeline: caller pinned before the receiving thread starts" $RX '        return run_pipeline(); // pins the caller itself' '        const ScopedPin early(config_.apply_cpu);
+        return run_pipeline(); // pins the caller itself'
 run_tsan "ring: slot published relaxed"   $SR 'tail_.store(tail + 1, std::memory_order_release);' 'tail_.store(tail + 1, std::memory_order_relaxed);' "[spsc]"
 run_tsan "ring: slot freed relaxed"       $SR 'head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release);' 'head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);' "[spsc]"
 run_tsan "ring: consumer reads tail relaxed" $SR 'tail_cache_ = tail_.load(std::memory_order_acquire);' 'tail_cache_ = tail_.load(std::memory_order_relaxed);' "[spsc]"

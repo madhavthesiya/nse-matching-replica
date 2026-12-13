@@ -119,7 +119,10 @@ drop. The kernel's receive buffer takes the burst, as it does in Version A. Drop
 space would only hide a loss that the kernel would otherwise have counted.
 
 **Pinning.** `--rx-cpu` pins the receiving thread; `--apply-cpu` pins the calling thread for
-the run and puts its old CPU set back afterwards (tested). On this laptop the CPUs are
+the run and puts its old CPU set back afterwards (tested). The caller is pinned only after
+the receiving thread has started: a new thread inherits its creator's CPU set, so pinning
+first would put an unpinned receiving thread on the applying thread's CPU (tested, with a
+mutant that pins too early). On this laptop the CPUs are
 WSL2 vCPUs on a hybrid P/E-core chip, so which physical core a vCPU is changes nothing
 here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
 
@@ -185,7 +188,7 @@ vCPUs on a laptop.
   - fault rates and repeatability;
   - the pacer, the feed-file index, the send-time table, and the verifier itself.
 - **Loopback tests** (`tests/unit/test_net_loopback.cpp`, tag `[loopback]`): a real sender and receiver in one process, on their own groups and ports. One test has a faulty line A that B repairs; the other loses on both lines and must get stuck. If the machine has no loopback multicast, the tests are skipped with a message.
-- **Mutation check** (`scripts/mutation_check_stage4.sh`): 57 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots, 12 for the SPSC ring and Version B, 5 of those built under ThreadSanitizer).
+- **Mutation check** (`scripts/mutation_check_stage4.sh`): 58 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots, 13 for the SPSC ring and Version B, 5 of those built under ThreadSanitizer).
   - Left out on purpose: mutants that line B's copies would hide from every test, such as a sender that never releases reordered packets, or a receiver that ignores heartbeats. `feed_run.sh` is the check for those.
 
 ## Limits

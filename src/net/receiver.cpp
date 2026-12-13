@@ -316,8 +316,11 @@ bool Receiver::poll_recovery(std::int64_t now) {
 }
 
 ReceiverReport Receiver::run() {
+    if (config_.pipeline) {
+        return run_pipeline(); // pins the caller itself, once the receiving thread exists
+    }
     const ScopedPin pinned(config_.apply_cpu);
-    return config_.pipeline ? run_pipeline() : run_single();
+    return run_single();
 }
 
 bool Receiver::pass_done(bool any, std::int64_t now, RunClock& clock) {
@@ -408,6 +411,13 @@ ReceiverReport Receiver::run_pipeline() {
     } joiner{stop, rx};
     if (config_.rx_cpu >= 0) {
         pin(rx.native_handle(), config_.rx_cpu);
+    }
+    // Only now pin the caller: a thread inherits its creator's CPU set, so pinning the caller
+    // before starting the receiving thread would put an unpinned receiving thread on the
+    // applying thread's CPU, two busy-polling threads on one core.
+    const ScopedPin pinned(config_.apply_cpu);
+    if (cpu_set_t set; pthread_getaffinity_np(rx.native_handle(), sizeof set, &set) == 0) {
+        report_.rx_cpus = CPU_COUNT(&set);
     }
 
     RunClock clock{now_ns(), 0, 0};
