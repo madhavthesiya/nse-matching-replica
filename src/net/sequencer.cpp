@@ -96,4 +96,15 @@ std::int32_t StreamSequencer::first_held_after_gap() const noexcept {
     return highest_ + 1;
 }
 
+std::int32_t StreamSequencer::last_missing(std::int32_t limit) const noexcept {
+    const std::int64_t end = std::min<std::int64_t>(limit, highest_);
+    const std::int64_t ring_end = static_cast<std::int64_t>(expected_) + static_cast<std::int64_t>(mask_);
+    for (std::int64_t seq = end; seq >= expected_; --seq) {
+        if (seq > ring_end || slot(static_cast<std::int32_t>(seq)).seq != seq) {
+            return static_cast<std::int32_t>(seq);
+        }
+    }
+    return expected_ - 1;
+}
+
 } // namespace nse::net

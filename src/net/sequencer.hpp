@@ -75,6 +75,11 @@ public:
     // missing range is [expected(), first_held_after_gap() - 1]. O(gap length).
     std::int32_t first_held_after_gap() const noexcept;
 
+    // The last missing seq at or below `limit`: the largest seq in [expected(), min(limit,
+    // highest_known())] that is not held (anything past the ring counts as missing, since
+    // it was dropped as too far). expected() - 1 if nothing is missing. O(ring) at most.
+    std::int32_t last_missing(std::int32_t limit) const noexcept;
+
     const SequencerCounters& counters() const noexcept { return counters_; }
 
 private:

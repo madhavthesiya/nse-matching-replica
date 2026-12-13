@@ -17,6 +17,7 @@
 #include "net/faults.hpp"
 #include "net/feed_file.hpp"
 #include "net/pacer.hpp"
+#include "net/recovery_server.hpp"
 #include "net/udp.hpp"
 
 #include <cstddef>
@@ -36,6 +37,9 @@ struct SenderConfig {
     int linger_heartbeats = 5;
     std::int64_t linger_interval = 20'000'000; // ns between linger rounds
     std::string send_times;                   // path of the send-time table; empty: none
+    // Told what each stream has published (on line A, whether or not a fault ate it), so it
+    // resends only what the lines have carried. Optional.
+    RecoveryServer* recovery = nullptr;
 };
 
 struct FaultRecord {

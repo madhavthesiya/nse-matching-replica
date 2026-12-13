@@ -10,7 +10,8 @@ set -u
 cd "$(dirname "$0")/.."
 FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp
        src/net/sequencer.cpp src/net/sequencer.hpp src/net/faults.cpp src/net/pacer.cpp src/net/feed_file.cpp
-       src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp"
+       src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp src/net/recovery_server.cpp
+       src/net/recovery_client.cpp"
 C=src/mtbt/codec.cpp
 H=src/mtbt/codec.hpp
 M=src/mtbt/master.cpp
@@ -24,6 +25,8 @@ FF=src/net/feed_file.cpp
 ST=src/net/send_times.cpp
 RX=src/net/receiver.cpp
 VF=src/net/verify.cpp
+RS=src/net/recovery_server.cpp
+RC=src/net/recovery_client.cpp
 TESTS="[mtbt],[feed],[net]"
 
 if ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
@@ -39,6 +42,8 @@ trap 'restore; cmake --build --preset debug --target unit_tests >/dev/null 2>&1'
 caught=0; total=0
 run() {
   local name="$1" file="$2" from="$3" to="$4"
+  # ONLY=pattern runs just the mutants whose name contains it.
+  case "$name" in *"${ONLY:-}"*) ;; *) return ;; esac
   restore; total=$((total+1))
   python3 - "$file" "$from" "$to" <<'PY'
 import sys
@@ -57,8 +62,13 @@ PY
     fi
     return
   fi
-  if ./build/debug/tests/unit_tests "$TESTS" >"$B"/test.log 2>&1; then
+  # A mutant can make a test hang (a receiver that never finishes): 300 s is a failure.
+  timeout 300 ./build/debug/tests/unit_tests "$TESTS" >"$B"/test.log 2>&1
+  local status=$?
+  if [ $status -eq 0 ]; then
     echo "MISSED $name"
+  elif [ $status -eq 124 ]; then
+    caught=$((caught+1)); echo "CAUGHT $name (the tests hung: timed out)"
   else
     caught=$((caught+1)); echo "CAUGHT $name ($(grep -c 'FAILED' "$B"/test.log) failures)"
   fi
@@ -170,4 +180,18 @@ run "receiver: states not recorded"      $RX 'r.states.push_back(book_.stream_ha
 run "receiver: done one message early"   $RX 'if (sequencers_[s].expected() <= want) {' 'if (sequencers_[s].expected() < want) {'
 run "verify: mismatches not counted"     $VF '            if (report.streams[s].states[at] != reference.stream_hash(r.stream)) {' '            if (false) {'
 run "verify: final books not compared"   $VF 'reference.token_hash(token) != receiver_book.token_hash(token) ||' ''
+# Tick recovery. Not here: asking before the gap timeout (the only effect is extra requests
+# for gaps line B would have filled, which no test can tell from timing noise).
+run "server: one message over the limit"  $RS '> limits_.max_messages) {' '> limits_.max_messages + 1) {'
+run "server: future messages served"      $RS '} else if (r.end_seq > published_' '} else if (r.start_seq > published_'
+run "server: spacing not enforced"        $RS '} else if (!first && since < limits_.min_request_gap) {' '} else if (!first && since < 0) {'
+run "server: no request deadline"         $RS '} else if (now - c.connected_at >= limits_.request_deadline) {' '} else if (now < c.connected_at - 1) {'
+run "server: one connection too many"     $RS 'if (p.connections >= limits_.max_connections ||' 'if (p.connections > limits_.max_connections ||'
+run "server: always says S"               $RS 'mtbt::ResponseMsg{mtbt::MsgType::RecoveryResponse, !refusal.has_value()}' 'mtbt::ResponseMsg{mtbt::MsgType::RecoveryResponse, true}'
+run "server: last message not sent"       $RS 'for (std::int32_t seq = r.start_seq; seq <= r.end_seq; ++seq) {' 'for (std::int32_t seq = r.start_seq; seq < r.end_seq; ++seq) {'
+run "client: cap one too big"             $RC 'policy_.max_messages - 1;' 'policy_.max_messages;'
+run "client: spacing ignored"             $RC '(!requested_before_ || now - last_request_ >= policy_.min_request_gap)' '(!requested_before_ || now >= 0)'
+run "client: E taken as S"                $RC '    if (!r->success) {' '    if (false) {'
+run "client: no response timeout"         $RC 'if (now - slot.started >= policy_.response_timeout) {' 'if (now < slot.started - 1) {'
+run "receiver: recovered packets dropped" $RX 'on_data(stream, p, packet, send_times_ ? now_ns() : 0, true);' '(void)p;'
 echo "caught $caught of $total"

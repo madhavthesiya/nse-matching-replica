@@ -67,6 +67,8 @@ add_library(nse_net
   net/feed_file.cpp
   net/send_times.cpp
   net/sender.cpp
+  net/recovery_server.cpp
+  net/recovery_client.cpp
   net/receiver.cpp
   net/verify.cpp)
 target_include_directories(nse_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

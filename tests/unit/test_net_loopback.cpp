@@ -47,6 +47,7 @@ std::optional<Run> run(const FeedFile& feed, const SenderConfig& sender_config, 
     rc.record_states = true;
     rc.idle_exit = idle_exit;
     rc.start_timeout = 10'000'000'000;
+    rc.max_run = 30'000'000'000; // a broken run fails instead of hanging
     rc.send_times = times;
     rc.expect_last_seq.assign(kStreams + 1, 0);
     for (std::int16_t s = 1; s <= kStreams; ++s) {

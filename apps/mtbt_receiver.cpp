@@ -91,11 +91,16 @@ int main(int argc, char** argv) {
                 config.send_times.clear();
             } else if (arg == "--interface" && more) {
                 config.addresses.interface = argv[++i];
+            } else if (arg == "--recovery-port" && more) {
+                config.recovery_port = static_cast<std::uint16_t>(std::stoi(argv[++i]));
+            } else if (arg == "--gap-timeout-us" && more) {
+                config.recovery.gap_timeout = std::stoll(argv[++i]) * 1'000;
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--master CSV] [--verify FEED] [--lines ab|a|b] [--rcvbuf BYTES]\n"
                              "          [--ring N] [--idle-ms MS] [--start-timeout-s S]\n"
-                             "          [--send-times PATH | --no-send-times] [--interface ADDR]\n",
+                             "          [--send-times PATH | --no-send-times] [--interface ADDR]\n"
+                             "          [--recovery-port PORT [--gap-timeout-us US]]\n",
                              argv[0]);
                 return 2;
             }
@@ -133,6 +138,12 @@ int main(int argc, char** argv) {
                         s, r.applied_through, r.highest_known, r.sequencer.next, r.sequencer.held,
                         r.sequencer.held_peak, r.sequencer.duplicates, r.sequencer.too_far, r.heartbeats, r.gaps,
                         static_cast<double>(r.gap_ns_max) / 1e3, r.gap_open ? "  STUCK at a gap" : "");
+            if (config.recovery_port != 0) {
+                std::printf("    recovery: %zu requests (%zu refused, %zu failed), %zu packets, %zu messages "
+                            "first received this way\n",
+                            r.recovery.requests, r.recovery.refused, r.recovery.failed, r.recovery.packets,
+                            r.recovered);
+            }
         }
         const feed::BookCounters& b = report.book;
         std::printf("  book: modify-as-new %zu, cancel-unknown %zu, trade side unknown %zu, zero %zu, bad token %zu\n",
