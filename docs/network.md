@@ -132,6 +132,19 @@ here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
 - All of it, plus the recovery server's thread, runs under **ThreadSanitizer** in CI (`tsan` preset). TSan needs `setarch -R` on recent kernels: their address randomisation does not fit its fixed memory layout.
 - **Memory-ordering mutants:** on x86 the hardware keeps stores in order, so a `release` weakened to `relaxed` passes every ordinary test. The mutation check builds those mutants under TSan, which reports the unsynchronised slot access as a data race.
 
+**On the real feed** (`results/stage4-udp-run.txt`, one run each on the shared laptop):
+
+| scenario | kernel drops | median send→applied | p99 send→first copy |
+|---|---|---|---|
+| heavy loss + snapshots, Version A (9) | 435 | 10.2 ms | 13.2 ms |
+| the same, Version B (10) | **0** | 10.1 ms | 0.96 ms |
+| lossless, full speed, Version A (7) | 0 | 9.1 µs | 291 µs |
+| the same, Version B (11) | 0 | 13.8 µs | 533 µs |
+
+- **Under heavy loss, B lost nothing in the kernel.** The receiving thread kept reading while the applying thread was busy with recovery and snapshots, and its first-copy p99 stayed under 1 ms. Under loss the median is set by recovery, not by the threads.
+- **Lossless, B costs a few microseconds at the median:** the cross-core hand-off between two WSL2 vCPUs.
+- Neither full-speed run reached full speed: the senders managed 44–65K packets/s per line on the busy laptop. PR 4.8 measures A against B on a quiet machine.
+
 **The layout, measured** (`bench/bench_spsc.cpp`; a smoke run on the shared laptop, the
 controlled numbers come in PR 4.8):
 
