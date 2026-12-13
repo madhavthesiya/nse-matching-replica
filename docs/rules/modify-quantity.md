@@ -43,3 +43,26 @@ Example: an order for 50 shares was filled 21, then modified at the same price w
 
 **Confidence:** high. The two hypotheses make clearly different predictions, and only one is
 ever supported.
+
+## F&O (2026-12-14): also remaining
+
+The same test on NSE's F&O sample (`nse_stats --segment fo`, section "Modify quantity",
+[results/nse-stats-fo.txt](../../results/nse-stats-fo.txt)) finds **2** plain orders that were
+filled both before and after their last modify and never cancelled: **2** fit "remaining", **0**
+fit "total". Fills in the modify's own jiffy count as "after", because F&O trades carry the
+jiffy of the event that caused them ([trade-timestamps.md](trade-timestamps.md), F&O section).
+Counting them as "before" had first suggested "total".
+
+| Order | Before the modify | Modify | Later fills | "Total" would allow |
+| --- | --- | --- | --- | --- |
+| SBIN-FUTSTK-25Apr2024-0-FF, 2400000000019185 | 1,500 filled (of 3,000) at 09:15:06.908 | to 1,500 at 09:15:06.931 | 1,500 at 09:15:08.356 | 0 |
+| SBIN-OPTSTK-25Apr2024-80000-CE, 2400000000024812 | 3,000 filled (of 7,500) at 09:15:06.908 | to 7,500 at 09:15:07.441 | 7,500 by 09:15:09.952 | 4,500 |
+
+**Mode M** (our engine deciding every trade; [results/fo-matching-mode-m.txt](../../results/fo-matching-mode-m.txt))
+has 0 differences in the "modify" class. For the future, no re-sync touched its book between the
+modify and the later fill, so the engine's own state, built with "remaining", produced NSE's
+fill of 1,500. The option's book was re-synced at 09:15:08.464 (multi-leg legs), so Mode M's
+match there is not independent evidence. That order rests on the count above.
+
+**Decision:** remaining, as in CM. F&O modify records go to the engine unchanged.
+**Confidence:** consistent, but small: 2 orders of 2, one confirmed by Mode M on its own state.

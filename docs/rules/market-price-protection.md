@@ -107,3 +107,36 @@ tests it.
 A related fix: a modify that **drops** a stop-loss order's trigger (a parked stop-loss modified
 into a plain order) makes it an ordinary order at once. Before this fix, Mode M kept it parked,
 and that caused the one stop-loss difference.
+
+## F&O (2026-12-14): no band seen
+
+NSE's F&O sample has **48** plain market entries (`nse_stats --segment fo`, section "Market
+orders", [results/nse-stats-fo.txt](../../results/nse-stats-fo.txt)). All 48 filled completely in
+their own event, so none was stopped early and none left a remainder (Mode O: 0 market
+remainders cancelled, 0 resting). **4** of them traded further past the last traded price than
+CM's band allows. The furthest:
+
+```
+HINDALCO-OPTSTK-25Apr2024-61000-CE  market sell 1400
+          last price 12.00  ->  CM's band would stop at 11.50 (50 paise; 3% is 36)
+          NSE fill: 9.40, 260 paise = 21.66% below (truncated)
+```
+
+So if NSE had an F&O band for that option on that day, it was at least that wide. The sample
+gives no upper bound: no F&O market order was stopped with counter orders left.
+
+What it is worth in Mode M ([results/fo-matching-mode-m.txt](../../results/fo-matching-mode-m.txt)):
+
+| Rules | Plain trades matched with re-sync (of 1,279) | Market-order events that differ |
+| --- | --- | --- |
+| no band in F&O (default) | **1,279** | **0** |
+| CM's band (`replicate --segment fo --mode M --with fo-market-protection`) | 1,274 | 4 (5 NSE trades) |
+
+**Decision.** In F&O, Mode M sends a market order to the engine as a plain market order: no
+band, and the engine cancels any remainder (`MatchingRules::market_protection_fo`, off by
+default). The sample has no F&O remainder, so the resting-remainder rule is neither applied nor
+tested in F&O. The test "Mode M F&O: no market price band" and the mutant "F&O M: CM band
+applied to F&O" cover the switch.
+
+**Confidence:** this only says that no band narrower than 21.66% applied to that option in this
+sample. NSE's actual F&O band is not known from this data, so none is claimed.

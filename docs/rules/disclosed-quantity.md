@@ -97,3 +97,29 @@ separate events (another order or another aggressor in between), NSE logs separa
 Assumed, with no traced case: the slice after a stop-loss trigger is full; a modify that turns
 an iceberg into a plain order, or the reverse, shows a full new slice; a modify that keeps its
 place and changes DQ keeps its slice, capped at the new DQ.
+
+## F&O (2026-12-14): the field is not an iceberg
+
+In NSE's F&O sample the disclosed-volume field never describes a slice
+([results/nse-stats-fo.txt](../../results/nse-stats-fo.txt), section "Disclosed volume field"):
+
+| Records | DQ = 0 | DQ = quantity | 0 < DQ < quantity |
+| --- | --- | --- | --- |
+| entry | 64,405 | 34,408 | 0 |
+| modify | 37,267 | 104,203 | 0 |
+| cancel | 37,941 | 21,538 | 8 |
+
+The 8 are all cancels, and in all 8 the field equals the quantity minus what had filled so far:
+the unfilled rest, not a slice.
+
+**Decision.** For F&O the NSE adapter ignores the field. Mode O shows every F&O order in full,
+and Mode M sends the engine a disclosed quantity of 0 (`MatchingReplay::disclosed` in
+`src/replay/matching_replay.cpp`). The engine does not change. On this sample, CM's reading
+would give the same trades, because every entry and modify has DQ 0 or the whole quantity. The
+adapter ignores the field so that it never invents an iceberg from a field that means
+something else in F&O.
+
+**Tests.** "oracle F&O: the disclosed-quantity field is not an iceberg slice" and "Mode M F&O:
+the disclosed-quantity field is not an iceberg". In the Mode M test, the same day replayed as CM
+gives one iceberg difference. The mutants "F&O: disclosed field is an iceberg" (Mode O) and
+"F&O M: disclosed field is an iceberg" (Mode M) each fail the tests.

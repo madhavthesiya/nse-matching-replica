@@ -102,3 +102,23 @@ which fits the other 18 cases (7 + 11).
 **Confidence:** cancel passive: high (18 of 18 fit the strict check). Cancel active: medium. It
 is the only explanation in the documents that fits, but it rests on a single case, and client
 IDs would be needed to prove it.
+
+## F&O (2026-12-14): no case in the sample
+
+NSE's F&O sample shows no self-trade prevention:
+
+- Mode O ([results/fo-oracle-mode-o.txt](../../results/fo-oracle-mode-o.txt)): 0 self-trade
+  preventions, and 0 plain IOCs stopped while their book still crossed.
+- Mode M ([results/fo-matching-mode-m.txt](../../results/fo-matching-mode-m.txt)): 0
+  self-trade preventions applied, and `replicate --segment fo --mode M --without self-trade`
+  gives the same result.
+
+The rule stays on for F&O, so it would apply as in CM, but this sample does not test it.
+
+**Multi-leg legs are kept out of the walk.** NSE stops 5,711 legs of 2-leg and 3-leg orders
+while their own book still crosses; Mode O counts them apart (`legs_stopped_crossing`). That is
+the multi-leg order's all-or-none behaviour (PR 5.4), not a self-trade. If Mode M walked
+a leg like a plain order, a resting order that NSE happened to cancel within 20 jiffies would be
+taken for a self-trade, and the leg's difference would be hidden. The test "Mode M F&O: a leg
+NSE stops is a multi-leg difference, not a self-trade" and the mutant "F&O M: self-trade walk on
+legs" cover it.
