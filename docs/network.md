@@ -189,7 +189,7 @@ Two independent choices, `mtbt_receiver --read recv|recvmmsg[:BATCH] --wait busy
 
 **Checked how** (`tests/unit/test_net_reader.cpp`, tag `[reader]`):
 
-- **Unit tests on plain UDP sockets:** in all four combinations, every datagram from every socket arrives in order, and one pass empties every socket. Blocking reads only the sockets that are readable and sleeps when none is. Oversize datagrams are skipped and counted; zero-length ones are passed on.
+- **Unit tests on plain UDP sockets:** in all four combinations, every datagram from every socket arrives exactly once, and one pass empties every socket. The test does not expect them in order: UDP promises no order, and an early version of the test saw datagrams arrive out of order on loopback. Restoring order is the sequencer's job. Blocking reads only the sockets that are readable and sleeps when none is. Oversize datagrams are skipped and counted; zero-length ones are passed on.
 - **End to end:** both versions run over loopback multicast with `recvmmsg` and with blocking, with a faulty line A, and every state is verified.
 - **Mutants:** 11 new ones. Among them: a reader that takes one datagram or one batch per pass, reads the wrong ready socket, never sleeps, or passes a truncated datagram on, and a receiver that ignores `--wait`.
 
