@@ -16,7 +16,9 @@ Every number quoted in the top-level README must trace back to a file in this fo
   feed checked from its bytes alone), `stage4-udp-run.txt` (`scripts/feed_run.sh`: the feed
   sent over loopback multicast and checked message by message at the receiver),
   `stage4-loss-sweep.txt` and `.csv` (`scripts/loss_sweep.sh`: loss rates from 0 to 50% per
-  line, three seeds each, tick recovery only versus snapshots).
+  line, three seeds each, tick recovery only versus snapshots), `stage4-spsc-smoke.txt` and
+  `stage4-spsc-quiet.txt` (`bench/bench_spsc.cpp`: the SPSC ring's memory layouts, threads
+  floating and pinned; the smoke run on the busy laptop, the quiet one with heavy apps closed).
 - Every file embeds the output of `scripts/machine_info.sh`, the data checksums, the build
   preset, the number of runs, and (for replication) the rule switches used.
 - Never edit a result file by hand. If a result is wrong, fix the code and produce a new file.
