@@ -180,7 +180,7 @@ truncated.
 | Trade timestamps | **All 1,384 carry the jiffy of an event of one of their orders** (CM: usually 1–6 jiffies later, [rules/trade-timestamps.md](rules/trade-timestamps.md)) |
 | Tick size | 5 paise: every price of all 2,286 contracts with prices is a multiple of 5 |
 | Burst | 16,650 – 36,718 order events per wall-clock second; at most 958 in any 1 ms window |
-| Load time | About 600 ms for both files, fully validated (release build) |
+| Load time | 647 ms for both files, fully validated (release build, the committed run) |
 
 ### F&O: how the fields behave
 
