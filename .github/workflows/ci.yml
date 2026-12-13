@@ -27,8 +27,9 @@ jobs:
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
-      # Real NSE data never enters CI. Replication tests run on a synthetic
-      # NSE-format sample generated from the Stage 1 random generator (added in Stage 2).
+      # Real NSE data never enters CI. Replication tests run on hand-built NSE days and,
+      # for F&O, on a synthetic sample our engine writes in NSE's layout
+      # (tests/unit/test_oracle_fo.cpp).
 
   # The threads (SPSC ring, Version B receiver, recovery server) under ThreadSanitizer.
   # Only the threaded tests: TSan slows everything ~10x.

@@ -15,6 +15,7 @@ add_executable(unit_tests
   unit/test_nse_day.cpp
   unit/test_oracle_ops.cpp
   unit/test_oracle.cpp
+  unit/test_oracle_fo.cpp
   unit/test_matching_replay.cpp
   unit/test_report.cpp
   unit/test_timing.cpp

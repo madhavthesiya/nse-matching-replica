@@ -57,12 +57,12 @@ struct Day {
     LoadCounts counts;
 };
 
+// Reads one segment's order and trade files: CM (87/100-byte records) or F&O (112/124).
 // Throws std::runtime_error naming the file, line number and reason on the first bad line.
-Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
-
-// The same for the F&O files. Each leg of a multi-leg or spread order is its own record, so
-// one order number can appear on several contracts.
-Day load_fo_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
+// F&O: each leg of a multi-leg or spread order is its own record, so one order number can
+// appear on several contracts; (order number, contract) names one leg.
+Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file,
+             Segment segment = Segment::Cm);
 
 // "OPTSTK-25Apr2024-155000-CE": instrument, expiry, strike in paise, option type.
 std::string contract_series(const Contract& contract);
@@ -75,10 +75,9 @@ std::vector<Price> infer_tick_sizes(const Day& day);
 struct DataFiles {
     std::filesystem::path orders;
     std::filesystem::path trades;
-    std::filesystem::path bhavcopy;
+    std::filesystem::path bhavcopy; // CM only; empty for F&O
 };
-DataFiles find_data_files(const std::filesystem::path& data_dir);
-DataFiles find_fo_data_files(const std::filesystem::path& data_dir); // no bhavcopy
+DataFiles find_data_files(const std::filesystem::path& data_dir, Segment segment = Segment::Cm);
 // $NSE_DATA_DIR, else ~/data/nse.
 std::filesystem::path default_data_dir();
 

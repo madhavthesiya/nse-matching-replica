@@ -52,9 +52,9 @@ using Lifecycle = std::vector<const OrderEvent*>;
 } // namespace
 
 int run_fo_stats(const fs::path& data_dir) {
-    const DataFiles paths = find_fo_data_files(data_dir);
+    const DataFiles paths = find_data_files(data_dir, Segment::Fo);
     const auto t0 = std::chrono::steady_clock::now();
-    const Day day = load_fo_day(paths.orders, paths.trades);
+    const Day day = load_day(paths.orders, paths.trades, Segment::Fo);
     const auto t1 = std::chrono::steady_clock::now();
     const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const auto contract = [&day](SymbolId s) -> const Contract& { return day.contracts.at(s); };

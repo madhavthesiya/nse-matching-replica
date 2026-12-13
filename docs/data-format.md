@@ -61,7 +61,7 @@ All records are fixed-width ASCII text, one record per line (LF). Offsets below 
 
 Files `FAO_Orders_DDMMYYYY_XX.txt` and `FAO_Trades_DDMMYYYY_XX.txt` from the F&O sample. The
 "full" F&O layout in spec v1.19 (§3.1.3–3.1.4) matches the sample byte for byte. Parsed by
-`parse_fo_order_line` / `parse_fo_trade_line`, loaded by `load_fo_day`.
+`parse_fo_order_line` / `parse_fo_trade_line`, loaded by `load_day(..., Segment::Fo)`.
 
 | Offset | Length | Field | Values / notes |
 | --- | --- | --- | --- |
@@ -206,3 +206,28 @@ truncated.
    jiffy, 34 more than 20 jiffies later.
 
 The rules these lead to are written up, with tests, in Stage 5's replay PRs.
+
+### F&O: Mode O (NSE's own trades applied to our books)
+
+`replicate --segment fo --mode O`; full output in
+[results/fo-oracle-mode-o.txt](../results/fo-oracle-mode-o.txt). The books start empty at
+09:15. An order is named by (order number, contract), so each leg of a 2-leg or 3-leg order is
+replayed as its own IOC order on its own contract. Spread orders are kept out of the regular
+books: their price is the difference between two contracts, and NSE matches them in a
+separate spread book. The disclosed-quantity field is ignored (fact 2 above).
+
+- **S2 passes with 0 failures.** All **1,384** in-window trades apply: every order is live, on
+  the right side and contract, with enough open quantity, and no book is ever crossed.
+- Every trade applies in the jiffy of the event that caused it (largest delay 0 jiffies).
+- 17,131 IOC remainders, all cancelled by a later cancel record.
+- 11,273 leg entry records. **5,711 times a leg was cancelled while its own book still held
+  orders at or better than its limit.** That fits "every leg fills, or none does"; PR 5.4
+  tests it.
+- 1,460 spread-order records kept out of the books; 0 trades name a spread leg.
+- 191 stop-loss orders wait for their trigger; 53 trigger through a repeated entry record.
+- The file is cut inside its last jiffy (09:15:12.524), so its 3 events are dropped.
+
+CI never sees NSE's data. Instead, `tests/unit/test_oracle_fo.cpp` writes a synthetic F&O
+sample: our engine matches random orders on three contracts, with 2-leg and spread orders
+mixed in, and every record goes through the F&O writer and `load_day`. Mode O must then rebuild
+each contract's book exactly as the engine left it.

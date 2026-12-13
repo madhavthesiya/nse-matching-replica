@@ -7,6 +7,7 @@
 #include "nse/parse.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <unordered_map>
@@ -46,6 +47,13 @@
 // 4. The last jiffy of the order file (09:15:12.026) is dropped: the file is cut
 //    inside it, so its events and their trades are incomplete. Later trades are
 //    considered up to 20 jiffies past it, plus the tail of a sweep under way.
+//
+// F&O (docs/data-format.md). No pre-open, so steps 1-2 find nothing and the books start
+// empty. Every order is named by (order number, contract): the legs of a 2-leg or 3-leg
+// order share one number, each leg on its own contract, and each is replayed as its own
+// IOC order. Spread orders are priced as the difference between their two legs and NSE
+// matches them in a separate spread book, so they are kept out of the regular books.
+// The disclosed-quantity field is not an iceberg slice in F&O and is ignored.
 
 namespace nse::replay {
 
@@ -59,7 +67,29 @@ constexpr std::size_t kMaxProblems = 25;
 constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
 
 enum class Where : std::uint8_t { PreOpen, Book, Parked, Gone };
-enum class Park : std::uint8_t { None, StopLoss, IocRemainder, MarketRemainder, SelfTrade, Refused };
+enum class Park : std::uint8_t {
+    None,
+    StopLoss,
+    IocRemainder,
+    MarketRemainder,
+    SelfTrade,
+    Refused,
+    Spread, // an F&O spread-order leg: never in the regular books
+};
+
+// One order in one book. CM orders have one instrument for life; an F&O multi-leg or
+// spread order has one key per leg.
+struct OrderKey {
+    OrderId id = 0;
+    SymbolId symbol = 0;
+    friend bool operator==(const OrderKey&, const OrderKey&) = default;
+};
+
+struct OrderKeyHash {
+    std::size_t operator()(const OrderKey& k) const noexcept {
+        return std::hash<std::uint64_t>{}(k.id * 0x9E3779B97F4A7C15ULL ^ k.symbol);
+    }
+};
 
 struct OrderState {
     SymbolId symbol = 0;
@@ -75,6 +105,7 @@ struct OrderState {
     bool triggered = false; // a stop-loss that has triggered is an ordinary limit order
     Qty disclosed = 0;      // disclosed quantity from the latest entry/modify (0 = all shown)
     Qty visible = 0;        // in the book: what is shown now (docs/rules/disclosed-quantity.md)
+    Combination combination = Combination::None; // F&O: from the entry record
 };
 
 struct InFlight {
@@ -95,7 +126,7 @@ public:
     Oracle& operator=(const Oracle&) = delete;
 
     Oracle(const Day& day, const std::vector<BhavRow>& bhav, const OracleRules& rules = {})
-        : day_(day), rules_(rules) {
+        : day_(day), rules_(rules), fo_(day.segment == Segment::Fo) {
         const auto ticks = infer_tick_sizes(day);
         books_.reserve(day.instruments.size());
         for (std::size_t s = 0; s < day.instruments.size(); ++s) {
@@ -160,8 +191,8 @@ public:
         return it == groups_.end() ? kEmpty : it->second;
     }
     const OrderBook& book(SymbolId s) const { return *books_[s]; }
-    OrderSlice slice(OrderId id) const {
-        const auto it = orders_.find(id);
+    OrderSlice slice(OrderId id, SymbolId symbol) const {
+        const auto it = orders_.find({id, symbol});
         if (it == orders_.end() || it->second.where != Where::Book) {
             return {};
         }
@@ -179,8 +210,8 @@ private:
         }
     }
 
-    OrderState* live(OrderId id) {
-        const auto it = orders_.find(id);
+    OrderState* live(OrderId id, SymbolId symbol) {
+        const auto it = orders_.find({id, symbol});
         if (it == orders_.end() || it->second.where == Where::Gone) {
             return nullptr;
         }
@@ -229,10 +260,11 @@ private:
     // with no trade logged, met the same client's orders: NSE cancelled the resting
     // ones. Those are taken out of the book now and wait for their cancel records.
     // If any crossed order is not cancelled that way, it is a real failure.
-    bool self_trade_prevented(OrderBook& book, Side side, Price price, Jiffies time) {
+    bool self_trade_prevented(SymbolId symbol, Side side, Price price, Jiffies time) {
+        OrderBook& book = *books_[symbol];
         const std::vector<RestingOrder> hit = crossing(book, side, price);
         for (const RestingOrder& o : hit) {
-            const auto it = cancel_time_.find(o.id);
+            const auto it = cancel_time_.find({o.id, symbol});
             if (it == cancel_time_.end() || it->second < time || it->second > time + kMaxTradeLag) {
                 return false;
             }
@@ -240,14 +272,15 @@ private:
         ++r_.self_trade_events;
         for (const RestingOrder& o : hit) {
             book.remove_resting(o.id);
-            OrderState& p = orders_[o.id];
+            OrderState& p = orders_[{o.id, symbol}];
             p.where = Where::Parked;
             p.park = Park::SelfTrade;
             p.price = o.price;
             p.qty = o.qty;
             p.parked_at = time;
             ++r_.self_trade_cancels;
-            r_.max_self_trade_lag = std::max(r_.max_self_trade_lag, cancel_time_[o.id] - time);
+            r_.max_self_trade_lag =
+                std::max(r_.max_self_trade_lag, cancel_time_[{o.id, symbol}] - time);
         }
         return true;
     }
@@ -273,7 +306,7 @@ private:
             return;
         }
         if (result == OrderBook::OracleResult::WouldCross && may_self_trade &&
-            self_trade_prevented(book, st.side, price, time)) {
+            self_trade_prevented(st.symbol, st.side, price, time)) {
             insert(id, st, price, qty, time, slice, false);
             return;
         }
@@ -299,7 +332,7 @@ private:
 
     void pre_open_event(const OrderEvent& e) {
         ++r_.po_events;
-        OrderState* st = live(e.order_id);
+        OrderState* st = live(e.order_id, e.symbol);
         switch (e.activity) {
         case Activity::Entry:
             if (st != nullptr) {
@@ -307,8 +340,9 @@ private:
                 problem(e.time, e.symbol, "entry for an order that is already live: " + std::to_string(e.order_id));
                 return;
             }
-            orders_[e.order_id] = OrderState{e.symbol, e.side, Where::PreOpen, Park::None,
-                                             e.price, e.qty, e.market, false, e.time, 0, false};
+            orders_[{e.order_id, e.symbol}] = OrderState{e.symbol, e.side, Where::PreOpen,
+                                                         Park::None, e.price, e.qty, e.market,
+                                                         false, e.time, 0, false};
             return;
         case Activity::Modify:
             if (st == nullptr || st->where != Where::PreOpen) {
@@ -341,7 +375,7 @@ private:
         ++r_.po_auction_trades;
         auction_price_[t.symbol] = t.price;
         for (const auto& [party, side] : {std::pair{t.buy_id, Side::Buy}, std::pair{t.sell_id, Side::Sell}}) {
-            OrderState* st = live(party);
+            OrderState* st = live(party, t.symbol);
             if (st == nullptr || st->where != Where::PreOpen) {
                 ++r_.unknown_trade_parties;
                 problem(t.time, t.symbol, "auction trade with unknown order " + std::to_string(party));
@@ -393,16 +427,16 @@ private:
 
     void carry_over() {
         std::vector<std::vector<std::pair<Jiffies, OrderId>>> by_symbol(books_.size());
-        for (const auto& [id, st] : orders_) {
+        for (const auto& [key, st] : orders_) {
             if (st.where == Where::PreOpen) {
-                by_symbol[st.symbol].emplace_back(st.priority_time, id);
+                by_symbol[st.symbol].emplace_back(st.priority_time, key.id);
             }
         }
         for (std::size_t s = 0; s < by_symbol.size(); ++s) {
             auto& list = by_symbol[s];
             std::sort(list.begin(), list.end());
             for (const auto& [time, id] : list) {
-                OrderState& st = orders_[id];
+                OrderState& st = orders_[{id, static_cast<SymbolId>(s)}];
                 Price price = st.price;
                 if (st.market) {
                     // Never converted by a modify record (no auction in this instrument).
@@ -441,20 +475,22 @@ private:
             if (o.session == Session::Regular) {
                 r_.window_end = std::max(r_.window_end, o.time);
                 if (o.activity == Activity::Cancel) {
-                    cancel_time_.emplace(o.order_id, o.time);
+                    cancel_time_.emplace(OrderKey{o.order_id, o.symbol}, o.time);
                 }
             }
         }
         // Entry and modify events per order, in time order (index into day_.orders).
-        std::unordered_map<OrderId, std::vector<std::size_t>> events;
+        std::unordered_map<OrderKey, std::vector<std::size_t>, OrderKeyHash> events;
         events.reserve(day_.orders.size());
         for (std::size_t i = 0; i < day_.orders.size(); ++i) {
-            if (day_.orders[i].activity != Activity::Cancel) {
-                events[day_.orders[i].order_id].push_back(i);
+            const OrderEvent& o = day_.orders[i];
+            if (o.activity != Activity::Cancel) {
+                events[{o.order_id, o.symbol}].push_back(i);
             }
         }
-        const auto last_event_at = [&](OrderId id, Jiffies time) -> std::size_t {
-            const auto it = events.find(id);
+        // A trade names its two orders' numbers and its own contract.
+        const auto last_event_at = [&](OrderKey key, Jiffies time) -> std::size_t {
+            const auto it = events.find(key);
             if (it == events.end()) {
                 return kNone;
             }
@@ -489,8 +525,8 @@ private:
             }
             last_trade_time[t.symbol] = t.time;
             ++r_.rm_trades_considered;
-            const std::size_t b = last_event_at(t.buy_id, t.time);
-            const std::size_t s = last_event_at(t.sell_id, t.time);
+            const std::size_t b = last_event_at({t.buy_id, t.symbol}, t.time);
+            const std::size_t s = last_event_at({t.sell_id, t.symbol}, t.time);
             if (b == kNone || s == kNone) {
                 if (t.time >= r_.window_end) {
                     ++r_.rm_trades_boundary;
@@ -551,7 +587,8 @@ private:
                 x.qty -= t.qty;
                 x.traded = true;
                 if (x.slice > 0) {
-                    x.slice = iceberg::slice_after_fill(orders_[x.id].disclosed, x.slice, t.qty);
+                    x.slice = iceberg::slice_after_fill(orders_[{x.id, t.symbol}].disclosed,
+                                                        x.slice, t.qty);
                 }
                 if (x.qty < 0) {
                     ++r_.overfills;
@@ -560,7 +597,7 @@ private:
                 }
                 continue;
             }
-            OrderState* st = live(party);
+            OrderState* st = live(party, t.symbol);
             if (st == nullptr || st->where == Where::PreOpen) {
                 ++r_.unknown_trade_parties;
                 problem(t.time, t.symbol, "trade with an order that isn't live: " + std::to_string(party));
@@ -622,12 +659,13 @@ private:
                 st->referenced = true;
                 ++r_.market_remainders_referenced;
             }
+            r_.spread_fills += st->park == Park::Spread;
             st->qty -= t.qty;
             if (st->qty < 0) {
                 ++r_.overfills;
                 st->qty = 0;
             }
-            touched_.push_back(party);
+            touched_.push_back({party, t.symbol});
         }
     }
 
@@ -639,7 +677,11 @@ private:
         const std::vector<std::size_t>& group = group_it == groups_.end() ? kEmpty : group_it->second;
 
         InFlight x;
-        OrderState* st = live(e.order_id);
+        const OrderKey key{e.order_id, e.symbol};
+        OrderState* st = live(e.order_id, e.symbol);
+        // F&O's disclosed-quantity field is 0 or the whole quantity, never a slice
+        // (docs/data-format.md), so only CM applies the iceberg rules.
+        const Qty disclosed = fo_ ? 0 : e.disclosed;
         switch (e.activity) {
         case Activity::Entry:
             if (st != nullptr && st->where == Where::Parked && st->park == Park::StopLoss &&
@@ -658,10 +700,22 @@ private:
                         "entry for an order that is already live: " + std::to_string(e.order_id));
                 break;
             }
-            orders_[e.order_id] = OrderState{e.symbol, e.side, Where::Gone, Park::None,
-                                             e.price, e.qty, e.market, false, e.time, 0, false};
-            orders_[e.order_id].disclosed = e.disclosed;
-            x = InFlight{true, e.order_id, e.side, e.qty, false, e.disclosed};
+            {
+                OrderState& me = orders_[key];
+                me = OrderState{e.symbol, e.side, Where::Gone, Park::None,
+                                e.price, e.qty, e.market, false, e.time, 0, false};
+                me.disclosed = disclosed;
+                me.combination = e.combination;
+                if (e.combination == Combination::Spread) {
+                    ++r_.spread_records;
+                    me.where = Where::Parked;
+                    me.park = Park::Spread;
+                    break;
+                }
+                r_.multi_leg_entries += e.combination == Combination::TwoLeg ||
+                                        e.combination == Combination::ThreeLeg;
+            }
+            x = InFlight{true, e.order_id, e.side, e.qty, false, disclosed};
             break;
         case Activity::Modify: {
             if (st == nullptr || st->where == Where::PreOpen) {
@@ -669,14 +723,20 @@ private:
                 problem(e.time, e.symbol, "modify of an order that isn't live: " + std::to_string(e.order_id));
                 break;
             }
+            if (st->park == Park::Spread) {
+                ++r_.spread_records; // stays out of the books
+                st->price = e.price;
+                st->qty = e.qty;
+                break;
+            }
             // A resting iceberg modified with the same disclosed quantity keeps what is
             // left of its slice, even if it loses its place; otherwise a full slice.
             const bool keeps_slice = st->where == Where::Book &&
                                      st->visible < book.find(e.order_id)->qty &&
-                                     e.disclosed > 0 && e.disclosed < e.qty &&
-                                     e.disclosed == st->disclosed;
-            const Qty slice = keeps_slice ? st->visible : e.disclosed;
-            st->disclosed = e.disclosed;
+                                     disclosed > 0 && disclosed < e.qty &&
+                                     disclosed == st->disclosed;
+            const Qty slice = keeps_slice ? st->visible : disclosed;
+            st->disclosed = disclosed;
             const bool in_group = std::any_of(group.begin(), group.end(), [&](std::size_t k) {
                 return day_.trades[k].buy_id == e.order_id || day_.trades[k].sell_id == e.order_id;
             });
@@ -684,8 +744,8 @@ private:
                 const RestingOrder cur = *book.find(e.order_id);
                 if (cur.price == e.price && e.qty <= cur.qty) {
                     book.modify(e.order_id, e.price, e.qty); // keeps priority, can't cross
-                    st->visible = e.disclosed > 0 && e.disclosed < e.qty
-                                      ? std::min(st->visible, e.disclosed)
+                    st->visible = disclosed > 0 && disclosed < e.qty
+                                      ? std::min(st->visible, disclosed)
                                       : e.qty;
                     break;
                 }
@@ -706,6 +766,7 @@ private:
                 problem(e.time, e.symbol, "cancel of an order that isn't live: " + std::to_string(e.order_id));
                 break;
             }
+            r_.spread_records += st->park == Park::Spread;
             if (st->where == Where::Book) {
                 book.remove_resting(e.order_id);
             } else if (st->park == Park::IocRemainder) {
@@ -724,7 +785,7 @@ private:
         }
 
         if (x.active) {
-            OrderState& me = orders_[x.id];
+            OrderState& me = orders_[key];
             me.price = e.price;
             me.market = e.market;
             if (x.qty == 0) {
@@ -741,17 +802,22 @@ private:
                 me.qty = x.qty;
                 me.parked_at = e.time;
                 ++r_.ioc_remainders;
+                const bool leg = me.combination == Combination::TwoLeg ||
+                                 me.combination == Combination::ThreeLeg;
                 // NSE stopped the IOC while orders it could still trade with were left.
                 // If NSE cancels all of them within moments, that is self-trade prevention
                 // cancelling the resting side; if not, the incoming order was the one
-                // cancelled (docs/rules/self-trade-prevention.md).
+                // cancelled (docs/rules/self-trade-prevention.md). A multi-leg order's leg
+                // is counted apart: all-or-none can stop a leg its own book could fill.
                 if (!e.market && e.price != 0) {
                     const std::vector<RestingOrder> left = crossing(*books_[me.symbol], me.side, e.price);
                     const bool all_cancelled_soon = std::all_of(left.begin(), left.end(), [&](const RestingOrder& o) {
-                        const auto c = cancel_time_.find(o.id);
+                        const auto c = cancel_time_.find({o.id, me.symbol});
                         return c != cancel_time_.end() && c->second >= e.time && c->second <= e.time + kMaxTradeLag;
                     });
-                    if (!left.empty() && all_cancelled_soon) {
+                    if (!left.empty() && leg) {
+                        ++r_.legs_stopped_crossing;
+                    } else if (!left.empty() && all_cancelled_soon) {
                         ++r_.ioc_stopped_resting_cancelled;
                     } else if (!left.empty()) {
                         ++r_.ioc_stopped_incoming_cancelled;
@@ -780,8 +846,8 @@ private:
 
         // Parked orders that traded as the resting side: a triggered stop-loss now
         // rests at its limit price; anything fully filled is finished.
-        for (const OrderId id : touched_) {
-            OrderState& p = orders_[id];
+        for (const OrderKey& k : touched_) {
+            OrderState& p = orders_[k];
             if (p.where != Where::Parked) {
                 continue;
             }
@@ -790,13 +856,13 @@ private:
             } else if (p.park == Park::StopLoss && p.price > 0) {
                 ++r_.stop_loss_activated;
                 p.triggered = true;
-                insert(id, p, p.price, p.qty, e.time);
+                insert(k.id, p, p.price, p.qty, e.time);
             }
         }
     }
 
     void finish_day() {
-        for (const auto& [id, st] : orders_) {
+        for (const auto& [key, st] : orders_) {
             if (st.where != Where::Parked) {
                 continue;
             }
@@ -805,8 +871,8 @@ private:
             // effect, not a failure.
             if (st.park == Park::IocRemainder && st.parked_at < r_.window_end - kMaxTradeLag) {
                 ++r_.ioc_unresolved;
-                problem(st.parked_at, st.symbol, "IOC remainder of order " + std::to_string(id) +
-                                                     " never cancelled");
+                problem(st.parked_at, st.symbol, "IOC remainder of order " +
+                                                     std::to_string(key.id) + " never cancelled");
             }
         }
         r_.book_hash_at_end = hash_books(r_.resting_orders_at_end);
@@ -814,17 +880,18 @@ private:
 
     const Day& day_;
     OracleRules rules_;
+    bool fo_; // the F&O segment
     OracleReport r_;
     NullListener listener_;
     std::vector<std::unique_ptr<OrderBook>> books_;
-    std::unordered_map<OrderId, OrderState> orders_;
+    std::unordered_map<OrderKey, OrderState, OrderKeyHash> orders_;
     std::vector<Price> auction_price_;
     std::vector<Price> ltp_; // last regular-market trade price
     std::vector<Price> prev_close_;
     std::unordered_map<std::size_t, std::vector<std::size_t>> groups_;
     std::vector<std::size_t> trades_at_open_;
-    std::vector<OrderId> touched_;
-    std::unordered_map<OrderId, Jiffies> cancel_time_; // regular-market cancel records
+    std::vector<OrderKey> touched_;
+    std::unordered_map<OrderKey, Jiffies, OrderKeyHash> cancel_time_; // regular-market cancels
     std::vector<std::size_t> regular_events_;          // replayed, in order (final jiffy excluded)
 };
 
@@ -852,7 +919,9 @@ const std::vector<std::size_t>& OracleReplay::trades_of(std::size_t event_index)
     return impl_->oracle.trades_of(event_index);
 }
 const OrderBook& OracleReplay::book(SymbolId symbol) const { return impl_->oracle.book(symbol); }
-OrderSlice OracleReplay::slice(OrderId id) const { return impl_->oracle.slice(id); }
+OrderSlice OracleReplay::slice(OrderId id, SymbolId symbol) const {
+    return impl_->oracle.slice(id, symbol);
+}
 const OracleReport& OracleReplay::report() const { return impl_->oracle.report(); }
 OracleReport OracleReplay::finish() { return impl_->oracle.finish(); }
 

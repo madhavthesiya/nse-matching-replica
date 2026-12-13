@@ -171,7 +171,7 @@ private:
         books_[s] = std::make_unique<OrderBook>(recorder_, ticks_[s]);
         log({.op = EngineCommand::Op::ResetBook, .symbol = s});
         for (const RestingOrder& o : nse_book(s)) {
-            const OrderSlice slice = oracle_.slice(o.id);
+            const OrderSlice slice = oracle_.slice(o.id, s);
             if (books_[s]->insert_resting(o.id, o.side, o.price, o.qty, slice.disclosed, slice.shown) ==
                 OrderBook::OracleResult::BadSlice) {
                 ++r_.resync_bad_slices; // should not happen: the oracle keeps 0 < shown <= qty
@@ -190,7 +190,7 @@ private:
     // when its order is entered, modified or filled, so checking these is enough.
     bool same_slices(SymbolId s, OrderId own, const std::vector<Fill>& ours,
                      const std::vector<Fill>& theirs) const {
-        const auto same = [&](OrderId id) { return books_[s]->shown(id) == oracle_.slice(id).shown; };
+        const auto same = [&](OrderId id) { return books_[s]->shown(id) == oracle_.slice(id, s).shown; };
         if (!same(own)) {
             return false;
         }

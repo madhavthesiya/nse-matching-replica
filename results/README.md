@@ -11,7 +11,8 @@ Every number quoted in the top-level README must trace back to a file in this fo
   every receiver configuration, quiet machine). A `-smoke-` in the name marks a run on the busy
   laptop that only checked the harness; the file says so in its header.
 - Undated files hold the latest run, readable: `oracle-mode-o.txt`, `auction-mode-a.txt`,
-  `matching-mode-m.txt`, `python-check.txt` (all from `scripts/replicate.sh`), `nse-stats.txt`,
+  `matching-mode-m.txt`, `fo-oracle-mode-o.txt` (Mode O on the F&O sample),
+  `python-check.txt` (all from `scripts/replicate.sh`), `nse-stats.txt`, `nse-stats-fo.txt`,
   `stage1-correctness.txt`, `stage4-encoder-check.txt` (`scripts/encoder_check.sh`: the MTBT
   feed checked from its bytes alone), `stage4-udp-run.txt` (`scripts/feed_run.sh`: the feed
   sent over loopback multicast and checked message by message at the receiver),

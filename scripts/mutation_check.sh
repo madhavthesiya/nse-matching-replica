@@ -105,6 +105,21 @@ run_mutant "oracle: market remainder never rests" "$ORACLE" "} else if ((e.marke
 run_mutant "SL modified to plain stays parked"   "$MODE_M" "if (!e.stop_loss) {" "if (false) {"
 run_mutant "inferred self-trade left unclassified" "$MODE_M" "c = MismatchClass::SelfTradeIncoming;" "c = MismatchClass::Other;"
 run_mutant "every stopped IOC is resting-side"   "$ORACLE" "!left.empty() && all_cancelled_soon" "!left.empty() && (all_cancelled_soon || !left.empty())"
+# F&O in Mode O (docs/data-format.md)
+run_mutant "F&O: an order is its number alone"   "$ORACLE" "    friend bool operator==(const OrderKey&, const OrderKey&) = default;
+};
+
+struct OrderKeyHash {
+    std::size_t operator()(const OrderKey& k) const noexcept {
+        return std::hash<std::uint64_t>{}(k.id * 0x9E3779B97F4A7C15ULL ^ k.symbol);" "    friend bool operator==(const OrderKey& a, const OrderKey& b) { return a.id == b.id; }
+};
+
+struct OrderKeyHash {
+    std::size_t operator()(const OrderKey& k) const noexcept {
+        return std::hash<std::uint64_t>{}(k.id);"
+run_mutant "F&O: spread legs enter the books"    "$ORACLE" "if (e.combination == Combination::Spread) {" "if (false) {"
+run_mutant "F&O: disclosed field is an iceberg"  "$ORACLE" "const Qty disclosed = fo_ ? 0 : e.disclosed;" "const Qty disclosed = e.disclosed;"
+run_mutant "F&O: stopped legs counted as IOCs"   "$ORACLE" "if (!left.empty() && leg) {" "if (!left.empty() && leg && false) {"
 
 restore
 ok=1
