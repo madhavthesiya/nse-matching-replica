@@ -92,7 +92,7 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
 
 - The buffer asked for is 8 MB, but the kernel caps it at `net.core.rmem_max` (212,992 bytes by default; the kernel doubles it, so 425,984 is granted).
 - At full speed (~260K packets/s per line, a single-threaded receiver on a shared laptop), whether the buffer overflows depends on what else the machine is doing. The recorded run lost none; an earlier trial lost 130 (12 on A, 118 on B), one of them on both lines, which left Version A stuck.
-- Raising the cap needs root: `sudo sysctl -w net.core.rmem_max=33554432`. PR 4.8 measures both settings.
+- Raising the cap needs root: `sudo sysctl -w net.core.rmem_max=33554432`. In the quiet run at full speed, the default cap lost 88 packets in 1 of 9 runs (Version B; the other line's copies covered every one, so nothing needed recovery), and the 32 MB cap lost none in 9 (see [Reading the sockets](#reading-the-sockets)).
 
 ## Receiver, Version B: two threads and an SPSC ring
 
@@ -128,8 +128,9 @@ the run and puts its old CPU set back afterwards (tested). The caller is pinned 
 the receiving thread has started: a new thread inherits its creator's CPU set, so pinning
 first would put an unpinned receiving thread on the applying thread's CPU (tested, with a
 mutant that pins too early). On this laptop the CPUs are
-WSL2 vCPUs on a hybrid P/E-core chip, so which physical core a vCPU is changes nothing
-here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
+WSL2 vCPUs on a hybrid P/E-core chip, and a vCPU is not a fixed physical core. In the quiet
+run, pinning did not help either the feed's latency or the ring's throughput (both measured
+below).
 
 **Checked how.**
 
@@ -151,23 +152,28 @@ here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
 
 - **Under heavy loss, B lost nothing in the kernel.** The receiving thread kept reading while the applying thread was busy with recovery and snapshots, and its first-copy p99 stayed under 1 ms. Under loss the median is set by recovery, not by the threads.
 - **Lossless, B costs a few microseconds at the median:** the cross-core hand-off between two WSL2 vCPUs.
-- Neither full-speed run reached full speed: the senders managed 44–65K packets/s per line on the busy laptop. PR 4.8 measures A against B on a quiet machine.
+- Neither full-speed run reached full speed: the senders managed 44–65K packets/s per line on the busy laptop. The quiet-machine comparison of A and B is under [Reading the sockets](#reading-the-sockets).
 
-**The layout, measured** (`bench/bench_spsc.cpp`, `results/stage4-spsc-smoke.txt`: a smoke
-run on the shared laptop, load average 5–8, medians of 3 repetitions; the controlled numbers
-come in PR 4.8):
+**The layout, measured** (`bench/bench_spsc.cpp`, `results/stage4-spsc-quiet.txt`: heavy apps
+closed, medians of 10 repetitions, coefficient of variation in brackets; figures truncated,
+not rounded):
 
 | layout | throughput, floating | pinned to vCPUs 2 and 4 | round trip, floating | round trip, pinned |
 |---|---|---|---|---|
-| both indices on one line, uncached | 20.3M items/s | 23.8M | 1.40 µs | 0.76 µs |
-| one line, cached copies | 12.4M | 14.0M | — | — |
-| 64-byte lines, uncached | 19.0M | 19.5M | — | — |
-| 64-byte lines, cached (the default) | 48.9M | 53.7M | 0.82 µs | 0.78 µs |
-| 128-byte (two lines), cached | 38.7M | 47.9M | 0.86 µs | 0.71 µs |
+| both indices on one line, uncached | 55.8M items/s (8%) | 44.7M (3%) | 371 ns (8%) | 420 ns (4%) |
+| one line, cached copies | 29.1M (3%) | 24.2M (1%) | — | — |
+| 64-byte lines, uncached | 58.1M (6%) | 52.2M (1%) | — | — |
+| 64-byte lines, cached (the default) | **142.7M** (4%) | **88.6M** (2%) | 310 ns (4%) | 312 ns (4%) |
+| 128-byte (two lines), cached | 136.8M (5%) | 83.1M (3%) | 303 ns (6%) | 317 ns (6%) |
 
-- **Throughput:** separate lines *and* cached copies are both needed. Separate lines alone: 19.0–19.5M items/s, no better than neither (20.3–23.8M). Cached copies alone: 12.4–14.0M, the slowest, because on a shared line they are extra writes to the contended line. Both together: 48.9–53.7M, 2.6–2.8× separate lines alone.
-- **Round trip:** with the threads floating, the shared line was 1.7× slower. Pinned, the three layouts were within each other's noise (coefficient of variation 6–14%). One value in flight at a time does not contend much; throughput is where the layout shows.
-- 64 against 128 bytes: no clear difference in this run. The quiet-machine runs in PR 4.8 decide it.
+- **Throughput: separate lines *and* cached copies are both needed.**
+  - Both together: 142.7M items/s floating, 2.45× separate lines alone (58.1M); pinned, 88.6M, 1.69×.
+  - Separate lines alone, against neither: 58.1M to 55.8M floating (inside the noise), 52.2M to 44.7M pinned.
+  - Cached copies alone are the slowest (29.1M and 24.2M): on a shared line they are just more writes to the contended line.
+- **Round trip:** the shared line was slower, 371 against 310 ns floating and 420 against 312 ns pinned. One value in flight at a time does not contend much; throughput is where the layout shows.
+- **64 against 128 bytes: 64 stays.** 128 bytes was never faster: 136.8M against 142.7M floating (inside the noise), 83.1M against 88.6M pinned (outside it), and round trips within 3%. The second line is meant to keep the adjacent-line prefetcher from pulling in the other side's index; on this machine that did not pay.
+- **Pinning made throughput worse** (88.6M against 142.7M). On WSL2 a vCPU is not a fixed physical core, and this run cannot say where vCPUs 2 and 4 landed; the result is recorded, not explained. (The busy-laptop smoke run, `results/stage4-spsc-smoke.txt`, had pinned slightly ahead.)
+- That smoke run agreed on the main result, cached copies on separate lines fastest by far, at 28–60% of these throughputs.
 
 ## Reading the sockets
 
@@ -189,7 +195,7 @@ Two independent choices, `mtbt_receiver --read recv|recvmmsg[:BATCH] --wait busy
 
 **Checked how** (`tests/unit/test_net_reader.cpp`, tag `[reader]`):
 
-- **Unit tests on plain UDP sockets:** in all four combinations, every datagram from every socket arrives in order, and one pass empties every socket. Blocking reads only the sockets that are readable and sleeps when none is. Oversize datagrams are skipped and counted; zero-length ones are passed on.
+- **Unit tests on plain UDP sockets:** in all four combinations, every datagram from every socket arrives exactly once, and one pass empties every socket. The test does not expect them in order: UDP promises no order, and an early version of the test saw datagrams arrive out of order on loopback. Restoring order is the sequencer's job. Blocking reads only the sockets that are readable and sleeps when none is. Oversize datagrams are skipped and counted; zero-length ones are passed on.
 - **End to end:** both versions run over loopback multicast with `recvmmsg` and with blocking, with a faulty line A, and every state is verified.
 - **Mutants:** 11 new ones. Among them: a reader that takes one datagram or one batch per pass, reads the wrong ready socket, never sleeps, or passes a truncated datagram on, and a receiver that ignores `--wait`.
 
@@ -201,6 +207,57 @@ both versions, pinned and floating:
 - **Full speed:** the kernel's default receive buffer against a 32 MB one, for kernel drops.
 - **Checks:** every run is verified message by message.
 - **Why not 100K msgs/s:** the sender cannot hold it here. Every `sendto` on loopback also runs the receive side's softirq on the sender's CPU, for both lines. In the committed smoke run ([results/stage4-latency-smoke-2026-12-13-1b150c99f374.txt](../results/stage4-latency-smoke-2026-12-13-1b150c99f374.txt), one repetition on the shared laptop), the pinned sender reached 110–163K packets per line per second at full speed. On a 100K schedule its worst lateness was 0.41–2.70 s across the 11 configurations, so the tail would measure a saturated sender. At 25K it was 4.0–12.6 ms.
+
+### Results, quiet machine
+
+[results/stage4-latency-2026-12-13-1bdedf416359.txt](../results/stage4-latency-2026-12-13-1bdedf416359.txt):
+one session with heavy apps closed, 3 repetitions in rotated order, **84 of 84 runs complete and
+verified** message by message. Sender pinned to vCPU 6, Version A to 2, Version B's threads to
+2 (receiving) and 4 (applying). Medians over repetitions, in µs.
+
+**The noise floor first.** The A/A pair (the same configuration twice per repetition) differed by
+0.4 µs (9%) at p50, 12.3 µs (17%) at p99, and 55% at p99.9 at 25K msgs/s. So differences are read
+at p50 and p99 only, and only beyond those gaps; p99.9 is not compared. Repetitions also drifted:
+at 25K, **every** configuration's first repetition had its lowest median (A recv busy: 3.2, 5.4,
+4.0 µs). The rotation gives every configuration the same drift; its cause was not measured.
+
+**25K msgs/s** (one packet every 40 µs on each line):
+
+| version | read | wait | p50 send→applied | p99 | read calls per datagram | cores |
+|---|---|---|---|---|---|---|
+| A | recv | busy | 4.0 | 70.7 | 92.98 | 1.06 |
+| A | recvmmsg | busy | 4.7 | 37.4 | 67.55 | 1.09 |
+| A | recv | block | 33.3 | 92.2 | 1.91 | 0.29 |
+| A | recvmmsg | block | 33.8 | 111.6 | 0.91 | 0.28 |
+| B | recv | busy | 5.8 | 64.5 | 63.10 | 2.18 |
+| B | recvmmsg | busy | 6.4 | 81.9 | 48.27 | 2.14 |
+| B | recv | block | 30.0 | 124.9 | 1.92 | 1.30 |
+| B | recvmmsg | block | 29.7 | 141.3 | 0.92 | 1.33 |
+
+- **Busy-poll against blocking is the big choice.** Blocking cost Version A 29 µs at the median (33.3 against 4.0) and saved three quarters of a core (0.29 against 1.06). With 40 µs between packets, the blocked receiver went back into `epoll_wait` about once per message (0.49–0.52 waits per datagram in the second repetition, and each message arrives twice, once per line), so nearly every message paid a wake-up. Blocking's median also moved most between repetitions: 16.6–21.2 µs in the first, 29.7–36.4 µs in the other two.
+- **At the sample's own timing blocking cost much less:** 7.5 against 4.6 µs (A recv), at 0.16 cores against 1.06. It did not wait less often (in the second repetition, 0.56–0.60 waits per datagram against 0.49–0.52 at 25K), so fewer wake-ups do not explain it; this run does not say what does.
+- **`recvmmsg` did not lower latency at these loads.** At 25K packets rarely queue: blocking, it made 0.91 calls per datagram, so a batch held barely more than one. Busy, its p50 was 0.7 µs higher (just above the 0.4 µs noise floor); its p99 was lower (37.4 µs, below both A/A runs' 58.4 and 70.7). What it does change is the number of system calls when blocking: 0.91 per datagram against 1.91, because a short batch says the socket is empty and saves `recv`'s extra empty call. Busy-polling, most calls find nothing whichever call is used (67.55 and 92.98 per datagram).
+- **Version B, lossless, costs a little and reads faster.** Its median was 1.8 µs higher than A's (5.8 against 4.0) and it burns two cores, not one. But its p99 to the first copy read was 28.2 µs against A's 67.6, because its receiving thread never stops to apply. B's case is loss: under heavy loss it dropped nothing in the kernel where A dropped 435 (above).
+- **Pinning did not help.** Floating, Version A's median was 4.2 µs (pinned 4.0, inside the noise) and its p99 34.3 µs (pinned 70.7). Version B floating: 5.3 µs and 58.9 µs (pinned 5.8 and 64.5).
+
+**Full speed** (the sender as fast as it can go, 3 runs per row):
+
+| version, read | receive buffer requested | msgs/s applied (median) | kernel drops (median, max) |
+|---|---|---|---|
+| A, recv | 212,992 B (default cap) | 113,319 | 0, 0 |
+| A, recvmmsg | 212,992 B | 126,379 | 0, 0 |
+| B, recv | 212,992 B | 106,029 | 0, **88** |
+| A, recv | 32 MB | 126,153 | 0, 0 |
+| A, recvmmsg | 32 MB | 124,591 | 0, 0 |
+| B, recv | 32 MB | 127,177 | 0, 0 |
+
+- **The only drops came with the default cap:** one run of 9 dropped 88 packets; with 32 MB, none of 9 did. One event is too few to say how often the default cap drops, only that it can. The other line's copies covered all 88, so no run needed recovery.
+- **The sender, not the receiver, sets full speed:** in every row the receiver applied what the sender managed to send (106–127K packets per line per second). Loopback makes the sender do the receive side's kernel work too.
+
+**The sample's own timing:** every message of the pre-open book is due at once, so the sender's
+worst lateness was 0.65–1.28 s (median per configuration): that is the burst, not a slow
+sender. Version A with `recv`, busy-polling: p50 3.3–4.8 µs and p99 44.0–69.6 µs (pinned, its
+A/A twin and floating); blocking: 7.5 µs and 163.8 µs.
 
 ## How it is checked
 
@@ -232,6 +289,6 @@ both versions, pinned and floating:
 ## Limits
 
 - **Loopback is not a network card.** There is no wire, no switch and no NIC interrupt coalescing, and the "network" shares CPUs with both programs. The latencies are this machine's loopback path and say nothing about a colocated feed handler.
-- **Shared laptop.** The latencies in `stage4-udp-run.txt` and `stage4-loss-sweep.txt` include scheduler noise on a shared WSL2 laptop; their tails (p99.9 in the milliseconds) say little. The controlled runs are the latency harness's (`results/stage4-latency-*.txt`).
+- **A laptop, even when quiet.** `stage4-udp-run.txt` comes from the busy, shared laptop; its tails (p99.9 in the milliseconds) say little. The latency harness, the SPSC layouts and the loss sweep were rerun with heavy apps closed (`stage4-latency-2026-12-13-1bdedf416359.txt`, `stage4-spsc-quiet.txt`, `stage4-loss-sweep.txt`), but it is still a laptop under WSL2: the A/A pair puts p99.9's noise at 55%, and medians drifted between repetitions of the same session.
 - **No kernel time stamps.** The receive time is taken in user space after the read returns, so "first copy" includes the wake-up and the system call. Kernel receive stamps (`SO_TIMESTAMPNS`) would split the kernel's share from the receiver's, but they use another clock (`CLOCK_REALTIME`); not done.
 - **No kernel bypass.** A colocated feed handler would read the NIC directly (DPDK, ef_vi, or `AF_XDP`) and use the NIC's hardware time stamps. Loopback has no NIC, so none of that can be measured here.

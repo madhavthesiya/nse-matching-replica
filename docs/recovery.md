@@ -161,7 +161,8 @@ From the same run:
 `scripts/loss_sweep.sh` runs the real feed at 100K msgs/s with both lines losing packets
 independently at 0 to 50% each (plus 1% duplicates and 1% reordering), three seeds per
 point, with tick recovery only and with snapshots. Full table:
-`results/stage4-loss-sweep.txt` (one row per run in the `.csv`).
+`results/stage4-loss-sweep.txt` (one row per run in the `.csv`), run with heavy apps closed;
+the sender kept its 2.82 s schedule in every run. Medians over the three seeds:
 
 **Every one of the 54 runs completes, and every state verifies.** That alone says less
 than it seems: the whole sample (281,825 messages) fits inside one 300,000-message request,
@@ -170,28 +171,30 @@ not. So the sweep reports where *latency* breaks:
 
 | loss per line | lost on both | ticks: p50 / p99 applied, resent | snapshots: p50 / p99 applied, resent |
 |---|---|---|---|
-| 1% | 0.01% | 5.1 µs / 3.1 ms, 0.1% | 4.4 µs / 3.5 ms, 0.1% |
-| 5% | 0.25% | 9.6 ms / 432 ms, 51% | 8.3 ms / 241 ms, 44% |
-| 10% | 1% | 21.5 ms / 2.35 s, 79% | 14.9 ms / 579 ms, 58% |
-| 20% | 4% | 174 ms / 3.12 s, 96% | 16.6 ms / 721 ms, 48% |
-| 50% | 25% | 327 ms / 2.11 s, 99.5% | 36.7 ms / 780 ms, 54% |
+| 1% | 0.01% | 4.4 µs / 3.8 ms, 0.1% | 4.4 µs / 3.6 ms, 0.1% |
+| 5% | 0.25% | 8.5 ms / 671 ms, 54.7% | 6.4 ms / 176 ms, 39.3% |
+| 10% | 1% | 56.1 ms / 2.05 s, 88.0% | 14.3 ms / 562 ms, 55.6% |
+| 20% | 4% | 125.8 ms / 2.10 s, 96.7% | 14.3 ms / 629 ms, 47.0% |
+| 30% | 9% | 220 ms / 2.10 s, 98.6% | 19.7 ms / 629 ms, 48.1% |
+| 50% | 25% | 314.6 ms / 2.08 s, 99.5% | 14.4 ms / 696 ms, 40.4% |
 
 **It breaks between 1% and 5% loss per line, and the arithmetic says why.**
 
 - Messages lost on both lines open holes at `p² × 100,000` a second: 10 a second at 1%, 250 at 5%.
 - NSE's 10 ms rule allows about 100 requests a second.
 - The two cross at `p ≈ √(100 / 100,000) ≈ 3.2%`. Below that, each hole gets its own small request. Above it, the receiver must ask for wide spans and take most of them back as duplicates. Resends jump from 0.1% of the feed to about half, and the median message waits milliseconds instead of microseconds.
+- The request count shows the limit: with tick recovery, a median of 27 requests per run at 1%, then 220–224 at every rate from 5% to 50%. More loss no longer buys more requests, only wider ones.
 
-**Snapshots help from 10% per line up, unevenly.** At 20%, the median wait drops from 174 ms
-to 17 ms, and resends halve. At 30%, they helped much less (79% resent against 99%).
+**Snapshots help from 5% per line up.** At 5%, p99 drops from 671 ms to 176 ms and resends
+from 54.7% to 39.3% of the feed. From 10% up, the median wait drops 3.9× to 21.8× (at 50%: 314.6 ms to
+14.4 ms), p99 stays under 0.7 s instead of 2.05–2.10 s, and resends fall from 88–99.5% of the
+feed to 40.4–55.6%.
 
-- How much a snapshot saves depends on when a stream falls behind relative to the 1 s snapshot boundaries.
 - In this sample, the first ~100K messages share the opening's timestamp, so there is no snapshot to load until that burst is over.
-
-Below 5%, snapshots are never asked for: no gap reaches 2,000 messages.
+- Below 5%, snapshots are never asked for: no gap reaches 2,000 messages.
 
 **Honest limits.**
 
-- Single runs on a shared laptop: the sender itself sometimes ran late (`sent` up to 5.8 s for a 2.8 s schedule), which shows up in every column of that run.
+- One laptop under WSL2, three seeds per point. The earlier run of this sweep, on the busy laptop with the sender taking up to 9.4 s for its 2.8 s schedule, had snapshots helping unevenly (little at 30%); with the sender on schedule they help at every rate from 5% up.
 - No points between 1% and 5%: the 3.2% crossing is the arithmetic's, bracketed by the data, not measured.
 
