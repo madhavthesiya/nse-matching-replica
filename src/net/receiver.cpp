@@ -1,15 +1,80 @@
 #include "net/receiver.hpp"
 
 #include "mtbt/codec.hpp"
+#include "net/spsc_ring.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <exception>
 #include <limits>
+#include <pthread.h>
+#include <sched.h>
 #include <stdexcept>
+#include <string>
 #include <sys/socket.h>
+#include <thread>
 #include <utility>
 #include <variant>
 
 namespace nse::net {
+
+namespace {
+
+// One ring slot: a datagram and where it came from. 64 bytes, one cache line, so the two
+// threads never share a line except the slot being handed over.
+constexpr std::size_t kMaxDatagram = 48; // MTBT's largest packet is 45 bytes
+struct alignas(64) Datagram {
+    std::int64_t received;
+    std::uint16_t socket;
+    std::uint8_t length;
+    std::byte bytes[kMaxDatagram];
+};
+static_assert(sizeof(Datagram) == 64);
+
+void set_affinity(pthread_t thread, const cpu_set_t& set, int cpu) {
+    if (const int e = pthread_setaffinity_np(thread, sizeof set, &set); e != 0) {
+        throw std::runtime_error("receiver: cannot pin a thread to CPU " + std::to_string(cpu) + ": " +
+                                 std::strerror(e));
+    }
+}
+
+void pin(pthread_t thread, int cpu) {
+    if (cpu < 0 || cpu >= CPU_SETSIZE) {
+        throw std::invalid_argument("receiver: no CPU " + std::to_string(cpu));
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(static_cast<std::size_t>(cpu), &set);
+    set_affinity(thread, set, cpu);
+}
+
+// Pins the calling thread for its lifetime, then puts its old CPU set back.
+class ScopedPin {
+public:
+    explicit ScopedPin(int cpu) : active_(cpu >= 0) {
+        if (active_) {
+            if (const int e = pthread_getaffinity_np(pthread_self(), sizeof old_, &old_); e != 0) {
+                throw std::runtime_error(std::string("receiver: cannot read this thread's CPUs: ") + std::strerror(e));
+            }
+            pin(pthread_self(), cpu);
+        }
+    }
+    ~ScopedPin() {
+        if (active_) {
+            pthread_setaffinity_np(pthread_self(), sizeof old_, &old_);
+        }
+    }
+    ScopedPin(const ScopedPin&) = delete;
+    ScopedPin& operator=(const ScopedPin&) = delete;
+
+private:
+    bool active_;
+    cpu_set_t old_{};
+};
+
+} // namespace
 
 std::size_t ReceiverReport::applied() const {
     std::size_t n = 0;
@@ -99,8 +164,20 @@ void Receiver::apply(std::int16_t stream, const mtbt::Packet& p) {
     }
 }
 
-void Receiver::handle(const Socket& socket, std::span<const std::byte> bytes) {
-    const std::int64_t received = send_times_ ? now_ns() : 0;
+void Receiver::on_datagram(std::size_t i, std::span<const std::byte> bytes, std::int64_t received) {
+    const Socket& socket = sockets_[i];
+    ++report_.datagrams[static_cast<int>(socket.line)];
+    if (!send_times_ && !config_.send_times.empty() && send_times_attempts_ < 3) {
+        ++send_times_attempts_;
+        try { // the sender creates the table just before it sends
+            send_times_ = SendTimes::open(config_.send_times);
+        } catch (const std::exception&) {
+        }
+    }
+    handle(socket, bytes, received);
+}
+
+void Receiver::handle(const Socket& socket, std::span<const std::byte> bytes, std::int64_t received) {
     mtbt::Packet p;
     if (mtbt::decode_packet(bytes, p) != mtbt::DecodeError::Ok) {
         ++report_.decode_errors;
@@ -239,49 +316,125 @@ bool Receiver::poll_recovery(std::int64_t now) {
 }
 
 ReceiverReport Receiver::run() {
+    const ScopedPin pinned(config_.apply_cpu);
+    return config_.pipeline ? run_pipeline() : run_single();
+}
+
+bool Receiver::pass_done(bool any, std::int64_t now, RunClock& clock) {
+    if (recovery_ && poll_recovery(now)) {
+        any = true;
+    }
+    if (any) {
+        clock.first = report_.started ? clock.first : now;
+        report_.started = true;
+        clock.last = now;
+        if (all_done()) {
+            return true;
+        }
+    } else if (report_.started ? now - clock.last >= config_.idle_exit : now - clock.start >= config_.start_timeout) {
+        return true;
+    }
+    // max_run: e.g. recovery that keeps returning packets that never fill the gap.
+    return config_.max_run > 0 && now - clock.start >= config_.max_run;
+}
+
+ReceiverReport Receiver::run_single() {
     std::byte buffer[2048];
-    const std::int64_t start = now_ns();
-    std::int64_t first = 0;
-    std::int64_t last = 0;
+    const bool stamp = !config_.send_times.empty();
+    RunClock clock{now_ns(), 0, 0};
     for (;;) {
         bool any = false;
-        for (const Socket& socket : sockets_) {
+        for (std::size_t i = 0; i < sockets_.size(); ++i) {
             for (;;) {
-                const ssize_t n = ::recv(socket.fd.get(), buffer, sizeof buffer, MSG_DONTWAIT);
+                const ssize_t n = ::recv(sockets_[i].fd.get(), buffer, sizeof buffer, MSG_DONTWAIT);
                 if (n <= 0) {
                     break; // EAGAIN: nothing more on this socket for now
                 }
                 any = true;
-                ++report_.datagrams[static_cast<int>(socket.line)];
-                if (!send_times_ && !config_.send_times.empty() && send_times_attempts_ < 3) {
-                    ++send_times_attempts_;
-                    try { // the sender creates the table just before it sends
-                        send_times_ = SendTimes::open(config_.send_times);
-                    } catch (const std::exception&) {
-                    }
-                }
-                handle(socket, std::span<const std::byte>(buffer, static_cast<std::size_t>(n)));
+                on_datagram(i, std::span<const std::byte>(buffer, static_cast<std::size_t>(n)), stamp ? now_ns() : 0);
             }
         }
-        const std::int64_t now = now_ns();
-        if (recovery_ && poll_recovery(now)) {
-            any = true;
-        }
-        if (any) {
-            first = report_.started ? first : now;
-            report_.started = true;
-            last = now;
-            if (all_done()) {
-                break;
-            }
-        } else if (report_.started ? now - last >= config_.idle_exit : now - start >= config_.start_timeout) {
+        if (pass_done(any, now_ns(), clock)) {
             break;
         }
-        if (config_.max_run > 0 && now - start >= config_.max_run) {
-            break; // e.g. recovery that keeps returning packets that never fill the gap
+    }
+    return finish(clock);
+}
+
+ReceiverReport Receiver::run_pipeline() {
+    SpscRing<Datagram> ring(config_.pipeline_ring);
+    std::atomic<bool> stop{false};
+    std::size_t oversize = 0; // the receiving thread's counters: read only after join()
+    std::size_t full = 0;
+    std::thread rx([&] {
+        Datagram d{};
+        while (!stop.load(std::memory_order_relaxed)) {
+            for (std::size_t i = 0; i < sockets_.size(); ++i) {
+                for (;;) {
+                    // MSG_TRUNC: the datagram's real length, even if it does not fit.
+                    const ssize_t n = ::recv(sockets_[i].fd.get(), d.bytes, sizeof d.bytes, MSG_DONTWAIT | MSG_TRUNC);
+                    if (n <= 0) {
+                        break;
+                    }
+                    if (static_cast<std::size_t>(n) > sizeof d.bytes) {
+                        ++oversize; // not an MTBT packet
+                        continue;
+                    }
+                    d.received = now_ns();
+                    d.socket = static_cast<std::uint16_t>(i);
+                    d.length = static_cast<std::uint8_t>(n);
+                    if (!ring.try_push(d)) {
+                        ++full; // wait for the consumer; the kernel buffer takes the burst
+                        while (!ring.try_push(d)) {
+                            if (stop.load(std::memory_order_relaxed)) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    // Whatever happens below, the receiving thread is stopped and joined.
+    struct Joiner {
+        std::atomic<bool>& stop;
+        std::thread& thread;
+        ~Joiner() {
+            stop.store(true, std::memory_order_relaxed);
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    } joiner{stop, rx};
+    if (config_.rx_cpu >= 0) {
+        pin(rx.native_handle(), config_.rx_cpu);
+    }
+
+    RunClock clock{now_ns(), 0, 0};
+    for (;;) {
+        bool any = false;
+        for (int k = 0; k < 256; ++k) { // a batch, then the bookkeeping
+            const Datagram* d = ring.front();
+            if (d == nullptr) {
+                break;
+            }
+            any = true;
+            on_datagram(d->socket, std::span<const std::byte>(d->bytes, d->length), d->received);
+            ring.pop(); // the slot was read in place: free it only now
+        }
+        if (pass_done(any, now_ns(), clock)) {
+            break;
         }
     }
-    report_.elapsed_ns = last - first;
+    stop.store(true, std::memory_order_relaxed);
+    rx.join(); // before reading its counters
+    report_.decode_errors += oversize;
+    report_.ring_full = full;
+    return finish(clock);
+}
+
+ReceiverReport Receiver::finish(const RunClock& clock) {
+    report_.elapsed_ns = clock.last - clock.first;
     report_.book = book_.counters();
     bool stuck = false;
     for (std::size_t s = 1; s < sequencers_.size(); ++s) {

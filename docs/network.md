@@ -89,6 +89,65 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
 - At full speed (~260K packets/s per line, a single-threaded receiver on a shared laptop), whether the buffer overflows depends on what else the machine is doing. The recorded run lost none; an earlier trial lost 130 (12 on A, 118 on B), one of them on both lines, which left Version A stuck.
 - Raising the cap needs root: `sudo sysctl -w net.core.rmem_max=33554432`. PR 4.8 measures both settings.
 
+## Receiver, Version B: two threads and an SPSC ring
+
+`mtbt_receiver --pipeline [--rx-cpu N --apply-cpu M]`. Version A does everything on one
+thread, so a slow apply (a burst of held packets draining, a snapshot loading) is time the
+sockets are not being read, and the kernel buffer fills. Version B splits the work:
+
+| thread | does | owns |
+|---|---|---|
+| receiving | `recv` on every socket, stamps the time, pushes `{socket, length, time, bytes}` | the sockets' reads |
+| applying (the caller) | everything Version A does after `recv`: decode, sequence, apply, recovery, snapshots | the book, the sequencers, the report |
+
+They share only the ring (`src/net/spsc_ring.hpp`), so the book and the sequencers need no
+locks: one thread owns them.
+
+**The ring.**
+
+- **Slots:** 64 bytes, one cache line each. A datagram is at most 45 bytes, and the slot keeps the time, socket and length beside it.
+- **Indices:** each side writes only its own index, on its own cache line. Plain loads and stores suffice, with no compare-and-swap.
+- **Memory ordering:**
+  - The producer writes the slot, then publishes it with a *release* store of `tail`.
+  - The consumer reads `tail` with *acquire* before reading the slot.
+  - The consumer frees the slot the same way, through `head`.
+- **Cached indices:** each side keeps a private copy of the other's index and re-reads the real one only when the ring looks full (producer) or empty (consumer), so the other side's line is touched rarely.
+- **Zero copy:** the applying thread reads the datagram in place and frees the slot only after it has been applied. A held packet is copied into the sequencer's own ring, as in Version A.
+
+**When the ring is full,** the receiving thread waits (counted as `ring_full`) and does not
+drop. The kernel's receive buffer takes the burst, as it does in Version A. Dropping in user
+space would only hide a loss that the kernel would otherwise have counted.
+
+**Pinning.** `--rx-cpu` pins the receiving thread; `--apply-cpu` pins the calling thread for
+the run and puts its old CPU set back afterwards (tested). On this laptop the CPUs are
+WSL2 vCPUs on a hybrid P/E-core chip, so which physical core a vCPU is changes nothing
+here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
+
+**Checked how.**
+
+- The same end-to-end tests as Version A, run with a ring of only 8 slots, verify every state.
+- Recovery and snapshots run on the applying thread, over lossy lines.
+- A CPU that does not exist is refused, and no thread is left behind.
+- The ring is tested single-threaded (full, empty, wrap-around) and with two threads hammering small rings in every layout.
+- All of it, plus the recovery server's thread, runs under **ThreadSanitizer** in CI (`tsan` preset). TSan needs `setarch -R` on recent kernels: their address randomisation does not fit its fixed memory layout.
+- **Memory-ordering mutants:** on x86 the hardware keeps stores in order, so a `release` weakened to `relaxed` passes every ordinary test. The mutation check builds those mutants under TSan, which reports the unsynchronised slot access as a data race.
+
+**The layout, measured** (`bench/bench_spsc.cpp`; a smoke run on the shared laptop, the
+controlled numbers come in PR 4.8):
+
+| layout | throughput, floating | pinned to 2 vCPUs | round trip |
+|---|---|---|---|
+| both indices on one line, uncached | 30M items/s | 15M | 1.06 µs |
+| one line, cached copies | 18M | 11M | — |
+| 64-byte lines, uncached | 20M | 16M | — |
+| 64-byte lines, cached (the default) | 60M | 42M | 0.76 µs |
+| 128-byte (two lines), cached | 45M | 39M | 0.73 µs |
+
+Cached copies pay off only on a line of their own. On the shared line they are more writes
+to the contended line, so the cached version was slower there. A round trip of ~0.7 µs
+between two cores is slow for bare metal (100–200 ns is usual); here the threads are WSL2
+vCPUs on a laptop.
+
 ## How it is checked
 
 - **Message by message.** With `--verify feed.mtbt`, the receiver records each stream's book hash after every message it applies. `src/net/verify.hpp` replays the feed file through a fresh `BookBuilder` and compares, message by message:
@@ -96,7 +155,7 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
   - then every instrument's final book (hash and order count).
   
   A stream's hash depends only on that stream's messages, so the comparison holds even though the receiver interleaves the streams in its own arrival order.
-- **`scripts/feed_run.sh`**: nine scenarios on the real feed, written to `results/stage4-udp-run.txt`. Tick recovery is on in all but scenario 4:
+- **`scripts/feed_run.sh`**: eleven scenarios on the real feed, written to `results/stage4-udp-run.txt`. Tick recovery is on in all but scenario 4:
   1. lossless;
   2. line A faulty (5% drops, bursts of 16, 2% duplicates, 2% reordering), B clean;
   3. line A silent;
@@ -105,13 +164,15 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
   6. heavy loss on both lines, with recovery;
   7. full speed, reported only;
   8. a late join: the receiver starts 1 s after the sender and starts each stream from a snapshot;
-  9. scenario 6 again, with a snapshot when a stream falls 2,000 messages behind.
+  9. scenario 6 again, with a snapshot when a stream falls 2,000 messages behind;
+  10. scenario 9 on Version B, with the threads pinned to CPUs 2 and 4;
+  11. full speed on Version B, reported only.
 - **Unit tests** (`tests/unit/test_net_parts.cpp`, tag `[net]`):
   - the sequencer: every row of the table above, plus two lossy, reordering lines merged over 5 seeds;
   - fault rates and repeatability;
   - the pacer, the feed-file index, the send-time table, and the verifier itself.
 - **Loopback tests** (`tests/unit/test_net_loopback.cpp`, tag `[loopback]`): a real sender and receiver in one process, on their own groups and ports. One test has a faulty line A that B repairs; the other loses on both lines and must get stuck. If the machine has no loopback multicast, the tests are skipped with a message.
-- **Mutation check** (`scripts/mutation_check_stage4.sh`): 45 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots).
+- **Mutation check** (`scripts/mutation_check_stage4.sh`): 57 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots, 12 for the SPSC ring and Version B, 5 of those built under ThreadSanitizer).
   - Left out on purpose: mutants that line B's copies would hide from every test, such as a sender that never releases reordered packets, or a receiver that ignores heartbeats. `feed_run.sh` is the check for those.
 
 ## Limits

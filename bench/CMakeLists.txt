@@ -11,3 +11,7 @@ FetchContent_MakeAvailable(benchmark)
 
 add_executable(bench_order_book bench_order_book.cpp)
 target_link_libraries(bench_order_book PRIVATE nse_matching benchmark::benchmark nse_warnings)
+
+find_package(Threads REQUIRED)
+add_executable(bench_spsc bench_spsc.cpp)
+target_link_libraries(bench_spsc PRIVATE nse_net benchmark::benchmark Threads::Threads nse_warnings)
