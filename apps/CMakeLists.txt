@@ -1,7 +1,7 @@
 add_executable(diff_fuzz diff_fuzz.cpp)
 target_link_libraries(diff_fuzz PRIVATE nse_testkit nse_warnings)
 
-add_executable(nse_stats nse_stats.cpp)
+add_executable(nse_stats nse_stats.cpp nse_stats_fo.cpp)
 target_link_libraries(nse_stats PRIVATE nse_data nse_warnings)
 
 add_executable(replicate replicate.cpp)

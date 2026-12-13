@@ -1,6 +1,6 @@
 #pragma once
 
-// Fixed-width parsers and writers for NSE layout v1.11 lines, plus helpers for
+// Fixed-width parsers and writers for NSE layout v1.11 lines (CM and F&O), plus helpers for
 // jiffy timestamps and rupee prices. Hand-written: every field is checked
 // (length, digits, allowed letters) and a failure says which field and why.
 
@@ -21,6 +21,12 @@ std::optional<TradeLine> parse_trade_line(std::string_view line, std::string* er
 // NSE-format files for CI). Throws std::invalid_argument if a value doesn't fit its field.
 std::string format_order_line(const OrderLine& order);
 std::string format_trade_line(const TradeLine& trade);
+
+// The same for F&O records (112-byte orders, 124-byte trades).
+std::optional<FoOrderLine> parse_fo_order_line(std::string_view line, std::string* error = nullptr);
+std::optional<FoTradeLine> parse_fo_trade_line(std::string_view line, std::string* error = nullptr);
+std::string format_fo_order_line(const FoOrderLine& order);
+std::string format_fo_trade_line(const FoTradeLine& trade);
 
 // Exchange test instruments ("...NSETEST") must be ignored.
 bool is_test_symbol(std::string_view symbol);

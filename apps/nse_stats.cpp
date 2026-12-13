@@ -1,9 +1,12 @@
 // nse_stats: facts about the NSE sample that the replication depends on.
 // Answers the open questions in docs/data-format.md with exact counts.
 //
-//   nse_stats [--data-dir DIR]      (default: $NSE_DATA_DIR, else ~/data/nse)
+//   nse_stats [--segment cm|fo] [--data-dir DIR]   (default: cm; $NSE_DATA_DIR, else ~/data/nse)
 //
 // Output is derived counts only (no raw records), so it can be committed.
+// The F&O statistics are in nse_stats_fo.cpp.
+
+#include "nse_stats_fo.hpp"
 
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
@@ -39,14 +42,21 @@ double pct(std::size_t part, std::size_t whole) {
 
 int main(int argc, char** argv) {
     fs::path data_dir = default_data_dir();
+    std::string segment = "cm";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
             data_dir = argv[++i];
+        } else if (arg == "--segment" && i + 1 < argc &&
+                   (std::string(argv[i + 1]) == "cm" || std::string(argv[i + 1]) == "fo")) {
+            segment = argv[++i];
         } else {
-            std::fprintf(stderr, "usage: %s [--data-dir DIR]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--segment cm|fo] [--data-dir DIR]\n", argv[0]);
             return 2;
         }
+    }
+    if (segment == "fo") {
+        return run_fo_stats(data_dir);
     }
 
     const DataFiles paths = find_data_files(data_dir);

@@ -62,6 +62,47 @@ TradeLine sample_trade() {
     return t;
 }
 
+Contract sample_option() {
+    return Contract{"HDFCBANK", "OPTSTK", "25Apr2024", 155'000, "CE"};
+}
+
+FoOrderLine sample_fo_order() {
+    FoOrderLine o;
+    o.session = Session::Regular;
+    o.order_id = 2'400'000'000'012'345;
+    o.time = at(9, 15, 3, 777);
+    o.side = Side::Buy;
+    o.activity = Activity::Entry;
+    o.contract = sample_option();
+    o.disclosed = 1'100;
+    o.qty = 1'100;
+    o.price = 2'345;
+    o.trigger = 0;
+    o.ioc = true;
+    o.combination = Combination::TwoLeg;
+    o.algo = 0;
+    o.client = 2;
+    o.price_negative = false;
+    return o;
+}
+
+FoTradeLine sample_fo_trade() {
+    FoTradeLine t;
+    t.session = Session::Regular;
+    t.trade_id = 20'240'410'906'000'116;
+    t.time = at(9, 15, 0, 1500);
+    t.contract = Contract{"SBIN", "FUTSTK", "30May2024", 0, "FF"};
+    t.price = 76'510;
+    t.qty = 1'500;
+    t.buy_id = 2'400'000'000'000'707;
+    t.buy_algo = 0;
+    t.buy_client = 2;
+    t.sell_id = 2'400'000'000'000'708;
+    t.sell_algo = 1;
+    t.sell_client = 3;
+    return t;
+}
+
 } // namespace
 
 TEST_CASE("an order line round-trips through the writer and parser", "[nse][parse]") {
@@ -191,6 +232,150 @@ TEST_CASE("the writer refuses values that don't fit their field", "[nse][parse]"
     o = sample_order();
     o.price = -5;
     CHECK_THROWS(format_order_line(o));
+}
+
+TEST_CASE("an F&O order line round-trips, at the documented offsets", "[nse][parse][fo]") {
+    const FoOrderLine o = sample_fo_order();
+    const std::string line = format_fo_order_line(o);
+    REQUIRE(line.size() == kFoOrderLineLength);
+    // Offsets from docs/data-format.md.
+    CHECK(line.substr(0, 6) == "RMFAOb");
+    CHECK(line.substr(6, 16) == "2400000000012345");
+    CHECK(line.substr(36, 2) == "B1");
+    CHECK(line.substr(38, 10) == "bbHDFCBANK");
+    CHECK(line.substr(48, 6) == "OPTSTK");
+    CHECK(line.substr(54, 9) == "25Apr2024");
+    CHECK(line.substr(63, 8) == "00155000");
+    CHECK(line.substr(71, 2) == "CE");
+    CHECK(line.substr(73, 8) == "00001100");
+    CHECK(line.substr(81, 8) == "00001100");
+    CHECK(line.substr(89, 8) == "00002345");
+    CHECK(line.substr(105, 7) == "NNY202Y");
+
+    const auto parsed = parse_fo_order_line(line);
+    REQUIRE(parsed.has_value());
+    CHECK(*parsed == o);
+
+    // A spread order with a negative price: the sign is the last byte.
+    FoOrderLine spread = o;
+    spread.combination = Combination::Spread;
+    spread.price_negative = true;
+    const std::string spread_line = format_fo_order_line(spread);
+    CHECK(spread_line.substr(108, 1) == "S");
+    CHECK(spread_line.back() == 'N');
+    CHECK(parse_fo_order_line(spread_line) == spread);
+}
+
+TEST_CASE("an F&O trade line round-trips, with a 17-digit trade number", "[nse][parse][fo]") {
+    const FoTradeLine t = sample_fo_trade();
+    const std::string line = format_fo_trade_line(t);
+    REQUIRE(line.size() == kFoTradeLineLength);
+    CHECK(line.substr(0, 6) == "RMFAOb");
+    CHECK(line.substr(6, 17) == "20240410906000116");
+    CHECK(line.substr(37, 10) == "bbbbbbSBIN");
+    CHECK(line.substr(47, 6) == "FUTSTK");
+    CHECK(line.substr(53, 9) == "30May2024");
+    CHECK(line.substr(62, 8) == "00000000");
+    CHECK(line.substr(70, 2) == "FF");
+    CHECK(line.substr(72, 8) == "00076510");
+    CHECK(line.substr(80, 8) == "00001500");
+    CHECK(line.substr(88, 16) == "2400000000000707");
+    CHECK(line.substr(104, 2) == "02");
+    CHECK(line.substr(106, 16) == "2400000000000708");
+    CHECK(line.substr(122, 2) == "13");
+
+    const auto parsed = parse_fo_trade_line(line);
+    REQUIRE(parsed.has_value());
+    CHECK(*parsed == t);
+}
+
+TEST_CASE("bad F&O lines are rejected with the field named", "[nse][parse][fo]") {
+    const std::string good = format_fo_order_line(sample_fo_order());
+    std::string error;
+    const auto expect_error = [&](std::string line, const char* field) {
+        error.clear();
+        CHECK_FALSE(parse_fo_order_line(line, &error).has_value());
+        CHECK_THAT(error, ContainsSubstring(field));
+    };
+
+    expect_error(good.substr(0, 111), "wrong length");
+    expect_error(good.substr(0, 2) + "CASH" + good.substr(6), "segment");
+    std::string bad = good;
+    bad.replace(48, 6, "OPTCUR");
+    expect_error(bad, "instrument");
+    bad = good;
+    bad.replace(54, 9, "25Xyz2024");
+    expect_error(bad, "expiry");
+    bad = good;
+    bad.replace(54, 9, "2XApr2024");
+    expect_error(bad, "expiry");
+    bad = good;
+    bad[66] = 'x';
+    expect_error(bad, "strike");
+    bad = good;
+    bad.replace(71, 2, "CX");
+    expect_error(bad, "option type");
+    bad = good;
+    bad[108] = '4';
+    expect_error(bad, "combination");
+    bad = good;
+    bad[111] = '-';
+    expect_error(bad, "price sign");
+    // A CM line is not an F&O line.
+    expect_error(format_order_line(sample_order()), "wrong length");
+
+    // Expiry months are accepted in any letter case, and kept as written.
+    bad = good;
+    bad.replace(54, 9, "28JUN2012");
+    const auto upper = parse_fo_order_line(bad);
+    REQUIRE(upper.has_value());
+    CHECK(upper->contract.expiry == "28JUN2012");
+
+    const std::string trade = format_fo_trade_line(sample_fo_trade());
+    CHECK_FALSE(parse_fo_trade_line(trade.substr(0, 123), &error).has_value());
+    CHECK_THAT(error, ContainsSubstring("wrong length"));
+    bad = trade;
+    bad[10] = 'x';
+    CHECK_FALSE(parse_fo_trade_line(bad, &error).has_value());
+    CHECK_THAT(error, ContainsSubstring("trade number"));
+}
+
+TEST_CASE("corrupting any single byte of an F&O line never crashes the parser",
+          "[nse][parse][fo][fuzz]") {
+    const std::string order = format_fo_order_line(sample_fo_order());
+    const std::string trade = format_fo_trade_line(sample_fo_trade());
+    const char replacements[] = {'\0', ' ', 'b', 'Z', '9', '\xff', '\n', '-'};
+    std::size_t rejected = 0;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        for (const char c : replacements) {
+            std::string line = order;
+            line[i] = c;
+            rejected += !parse_fo_order_line(line).has_value();
+        }
+    }
+    for (std::size_t i = 0; i < trade.size(); ++i) {
+        for (const char c : replacements) {
+            std::string line = trade;
+            line[i] = c;
+            rejected += !parse_fo_trade_line(line).has_value();
+        }
+    }
+    CHECK(rejected > 0);
+}
+
+TEST_CASE("the F&O writer refuses values that don't fit their field", "[nse][parse][fo]") {
+    FoOrderLine o = sample_fo_order();
+    o.contract.instrument = "OPT";
+    CHECK_THROWS(format_fo_order_line(o));
+    o = sample_fo_order();
+    o.contract.expiry = "25Apr24";
+    CHECK_THROWS(format_fo_order_line(o));
+    o = sample_fo_order();
+    o.contract.strike = 123'456'789;
+    CHECK_THROWS(format_fo_order_line(o));
+    FoTradeLine t = sample_fo_trade();
+    t.trade_id = 100'000'000'000'000'000; // 18 digits into a 17-digit field
+    CHECK_THROWS(format_fo_trade_line(t));
 }
 
 TEST_CASE("test symbols are recognised", "[nse][parse]") {
