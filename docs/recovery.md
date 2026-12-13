@@ -155,3 +155,43 @@ From the same run:
   joined in the middle of a burst: the kernel dropped ~4,900 packets while it was loading
   snapshots, and some came after the latest snapshot. In a trial run with fewer drops it
   needed 1,364.
+
+## Loss sweep: where it breaks
+
+`scripts/loss_sweep.sh` runs the real feed at 100K msgs/s with both lines losing packets
+independently at 0 to 50% each (plus 1% duplicates and 1% reordering), three seeds per
+point, with tick recovery only and with snapshots. Full table:
+`results/stage4-loss-sweep.txt` (one row per run in the `.csv`).
+
+**Every one of the 54 runs completes, and every state verifies.** That alone says less
+than it seems: the whole sample (281,825 messages) fits inside one 300,000-message request,
+so the span policy can always fall back to resending everything. On a full day it could
+not. So the sweep reports where *latency* breaks:
+
+| loss per line | lost on both | ticks: p50 / p99 applied, resent | snapshots: p50 / p99 applied, resent |
+|---|---|---|---|
+| 1% | 0.01% | 5.1 µs / 3.1 ms, 0.1% | 4.4 µs / 3.5 ms, 0.1% |
+| 5% | 0.25% | 9.6 ms / 432 ms, 51% | 8.3 ms / 241 ms, 44% |
+| 10% | 1% | 21.5 ms / 2.35 s, 79% | 14.9 ms / 579 ms, 58% |
+| 20% | 4% | 174 ms / 3.12 s, 96% | 16.6 ms / 721 ms, 48% |
+| 50% | 25% | 327 ms / 2.11 s, 99.5% | 36.7 ms / 780 ms, 54% |
+
+**It breaks between 1% and 5% loss per line, and the arithmetic says why.**
+
+- Messages lost on both lines open holes at `p² × 100,000` a second: 10 a second at 1%, 250 at 5%.
+- NSE's 10 ms rule allows about 100 requests a second.
+- The two cross at `p ≈ √(100 / 100,000) ≈ 3.2%`. Below that, each hole gets its own small request. Above it, the receiver must ask for wide spans and take most of them back as duplicates. Resends jump from 0.1% of the feed to about half, and the median message waits milliseconds instead of microseconds.
+
+**Snapshots help from 10% per line up, unevenly.** At 20%, the median wait drops from 174 ms
+to 17 ms, and resends halve. At 30%, they helped much less (79% resent against 99%).
+
+- How much a snapshot saves depends on when a stream falls behind relative to the 1 s snapshot boundaries.
+- In this sample, the first ~100K messages share the opening's timestamp, so there is no snapshot to load until that burst is over.
+
+Below 5%, snapshots are never asked for: no gap reaches 2,000 messages.
+
+**Honest limits.**
+
+- Single runs on a shared laptop: the sender itself sometimes ran late (`sent` up to 5.8 s for a 2.8 s schedule), which shows up in every column of that run.
+- No points between 1% and 5%: the 3.2% crossing is the arithmetic's, bracketed by the data, not measured.
+
