@@ -148,21 +148,21 @@ here; the quiet-machine runs in PR 4.8 compare pinned and floating threads.
 - **Lossless, B costs a few microseconds at the median:** the cross-core hand-off between two WSL2 vCPUs.
 - Neither full-speed run reached full speed: the senders managed 44–65K packets/s per line on the busy laptop. PR 4.8 measures A against B on a quiet machine.
 
-**The layout, measured** (`bench/bench_spsc.cpp`; a smoke run on the shared laptop, the
-controlled numbers come in PR 4.8):
+**The layout, measured** (`bench/bench_spsc.cpp`, `results/stage4-spsc-smoke.txt`: a smoke
+run on the shared laptop, load average 5–8, medians of 3 repetitions; the controlled numbers
+come in PR 4.8):
 
-| layout | throughput, floating | pinned to 2 vCPUs | round trip |
-|---|---|---|---|
-| both indices on one line, uncached | 30M items/s | 15M | 1.06 µs |
-| one line, cached copies | 18M | 11M | — |
-| 64-byte lines, uncached | 20M | 16M | — |
-| 64-byte lines, cached (the default) | 60M | 42M | 0.76 µs |
-| 128-byte (two lines), cached | 45M | 39M | 0.73 µs |
+| layout | throughput, floating | pinned to vCPUs 2 and 4 | round trip, floating | round trip, pinned |
+|---|---|---|---|---|
+| both indices on one line, uncached | 20.3M items/s | 23.8M | 1.40 µs | 0.76 µs |
+| one line, cached copies | 12.4M | 14.0M | — | — |
+| 64-byte lines, uncached | 19.0M | 19.5M | — | — |
+| 64-byte lines, cached (the default) | 48.9M | 53.7M | 0.82 µs | 0.78 µs |
+| 128-byte (two lines), cached | 38.7M | 47.9M | 0.86 µs | 0.71 µs |
 
-Cached copies pay off only on a line of their own. On the shared line they are more writes
-to the contended line, so the cached version was slower there. A round trip of ~0.7 µs
-between two cores is slow for bare metal (100–200 ns is usual); here the threads are WSL2
-vCPUs on a laptop.
+- **Throughput:** separate lines *and* cached copies are both needed. Separate lines alone: 19.0–19.5M items/s, no better than neither (20.3–23.8M). Cached copies alone: 12.4–14.0M, the slowest, because on a shared line they are extra writes to the contended line. Both together: 48.9–53.7M, 2.6–2.8× separate lines alone.
+- **Round trip:** with the threads floating, the shared line was 1.7× slower. Pinned, the three layouts were within each other's noise (coefficient of variation 6–14%). One value in flight at a time does not contend much; throughput is where the layout shows.
+- 64 against 128 bytes: no clear difference in this run. The quiet-machine runs in PR 4.8 decide it.
 
 ## How it is checked
 
