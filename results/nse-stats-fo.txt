@@ -3,12 +3,12 @@
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-13T15:29:56Z",
-  "git_sha": "2b2353b8f34d",
+  "timestamp_utc": "2026-12-13T20:04:22Z",
+  "git_sha": "96354e9c38aa",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
-  "mem_total_kb": 7835308,
+  "mem_total_kb": 7835312,
   "tsc_flags": "constant_tsc nonstop_tsc",
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
@@ -22,7 +22,7 @@
 == Files
 order lines: 300000 (230 NSE test-symbol lines skipped)
 trade lines: 300000 (115 NSE test-symbol lines skipped)
-parse + load time: 647 ms (text files, both together)
+parse + load time: 658 ms (text files, both together)
 
 == Sessions and time windows
 pre-open (PO) records: 0 orders, 0 trades
@@ -83,6 +83,10 @@ records with 0 < DQ < qty: 8; of these, DQ = qty minus filled so far: 8
 == Stop-loss: repeated entry records
 plain orders with more than one entry record: 53; stop-loss: 53; every field but the time identical: 53
 gap to the repeat: 0 jiffies 19; 1 0; 2-20 0; more than 20 34
+
+== Market orders: worst fill vs the last traded price (plain market entries)
+market entries: 48; filled completely: 48; first fill with no earlier trade in the contract: 0; worst fill past CM's band (3%, at least 50 paise): 4
+furthest past the last price: 260 paise, 21.66% (truncated): HINDALCO-OPTSTK-25Apr2024-61000-CE sell, last price 1200, worst fill 940
 
 == Tick size (gcd of plain limit prices and trade prices per contract)
 contracts with every price a multiple of 5 paise: 2286; with some price not: 0
