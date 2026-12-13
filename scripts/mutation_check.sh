@@ -7,7 +7,8 @@
 # Every mutant must be CAUGHT. A mutant whose pattern is no longer in the source
 # (SKIP), that does not compile (BUILD) or that the tests miss (MISSED) makes the
 # script exit 1: a stale pattern must fail loudly, not shrink the check silently.
-# ONLY=pattern runs just the mutants whose name contains it.
+# ONLY=pattern runs just the mutants whose name contains it. LIMIT=seconds sets
+# the test timeout (default 60).
 set -u
 cd "$(dirname "$0")/.."   # repo root
 IMPL=src/matching/order_book_impl.hpp
@@ -15,14 +16,26 @@ LEVELS=src/matching/price_levels.hpp
 ORACLE=src/replay/oracle.cpp
 MODE_M=src/replay/matching_replay.cpp
 FILES="$IMPL $LEVELS $ORACLE $MODE_M"
+LIMIT=${LIMIT:-60}
 
-if ! cmake --build --preset release --target unit_tests >/dev/null 2>&1 ||
-   ! ./build/release/tests/unit_tests >/dev/null 2>&1; then
-  echo "the unmodified code must build and pass first"; exit 1
+if ! cmake --build --preset release --target unit_tests >/dev/null 2>&1; then
+  echo "the unmodified code must build first"; exit 1
+fi
+start=$SECONDS
+if ! ./build/release/tests/unit_tests >/dev/null 2>&1; then
+  echo "the unmodified tests must pass first"; exit 1
+fi
+# A timeout counts as caught, so the unmodified tests must finish well inside
+# LIMIT, or a slow machine would mark every mutant caught.
+took=$((SECONDS - start))
+if [ $((took * 3)) -gt "$LIMIT" ]; then
+  echo "the unmodified tests took $took s: set LIMIT to at least $((took * 3))"; exit 1
 fi
 B=$(mktemp -d)
 for f in $FILES; do mkdir -p "$B/$(dirname "$f")"; cp "$f" "$B/$f"; done
-restore() { for f in $FILES; do cp "$B/$f" "$f"; done; }
+# Copy back only a file that differs: copying all four bumps their times, and
+# every mutant would then rebuild the code of all four files.
+restore() { for f in $FILES; do cmp -s "$B/$f" "$f" || cp "$B/$f" "$f"; done; }
 # Restore, then rebuild so the build tree matches the real sources again.
 trap 'restore; cmake --build --preset release --target unit_tests >/dev/null 2>&1; rm -rf "$B"' EXIT
 
@@ -44,13 +57,14 @@ PY
     echo "BUILD  $name (the mutant does not compile: fix the mutant)"; return
   fi
   # A mutant can make the tests loop forever ("duplicate IDs accepted" ran for
-  # 43 minutes without ending): a timeout counts as caught.
-  timeout 300 ./build/release/tests/unit_tests >"$B"/test.log 2>&1
+  # 43 minutes without ending): a timeout counts as caught. The unmodified tests
+  # take about 10 s, so 60 s leaves room on a busy machine.
+  timeout "$LIMIT" ./build/release/tests/unit_tests >"$B"/test.log 2>&1
   local rc=$?
   if [ $rc -eq 0 ]; then
     echo "MISSED $name"
   elif [ $rc -eq 124 ]; then
-    caught=$((caught+1)); echo "CAUGHT $name (the tests hung: timed out after 300 s)"
+    caught=$((caught+1)); echo "CAUGHT $name (the tests hung: timed out after $LIMIT s)"
   else
     caught=$((caught+1)); echo "CAUGHT $name ($(grep -c 'FAILED:' "$B"/test.log) failing assertions)"
   fi
