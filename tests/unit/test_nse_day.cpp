@@ -112,6 +112,106 @@ TEST_CASE("load_day filters test symbols and assigns dense instrument ids", "[ns
     CHECK(day.trades[0].symbol == 0);
 }
 
+namespace {
+
+FoOrderLine fo_order(OrderId id, const Contract& c, Activity activity, Side side,
+                     Combination combination = Combination::None) {
+    FoOrderLine o;
+    o.order_id = id;
+    o.time = 91'566'000'000'000 + static_cast<Jiffies>(id);
+    o.side = side;
+    o.activity = activity;
+    o.contract = c;
+    o.qty = 550;
+    o.price = 1'460;
+    o.combination = combination;
+    o.algo = 0;
+    o.client = 2;
+    return o;
+}
+
+const Contract kFut{"HDFCBANK", "FUTSTK", "25Apr2024", 0, "FF"};
+const Contract kFarFut{"HDFCBANK", "FUTSTK", "30May2024", 0, "FF"};
+const Contract kCall{"HDFCBANK", "OPTSTK", "25Apr2024", 155'000, "CE"};
+const Contract kTest{"151NSETEST", "FUTSTK", "27Nov2036", 0, "FF"};
+
+} // namespace
+
+TEST_CASE("load_fo_day gives every contract its own id and keeps legs apart", "[nse][day][fo]") {
+    TempDir dir;
+    FoOrderLine spread_near = fo_order(4, kFut, Activity::Entry, Side::Sell, Combination::Spread);
+    FoOrderLine spread_far = fo_order(4, kFarFut, Activity::Entry, Side::Buy, Combination::Spread);
+    spread_near.price = spread_far.price = 205;
+    spread_near.price_negative = spread_far.price_negative = true;
+    constexpr Combination k2L = Combination::TwoLeg;
+    const auto orders = dir.write(
+        "orders.txt",
+        {
+            format_fo_order_line(fo_order(1, kTest, Activity::Entry, Side::Buy)),
+            format_fo_order_line(fo_order(2, kFut, Activity::Entry, Side::Buy)),
+            format_fo_order_line(fo_order(3, kCall, Activity::Entry, Side::Buy, k2L)),
+            format_fo_order_line(fo_order(3, kFut, Activity::Entry, Side::Sell, k2L)),
+            format_fo_order_line(spread_near),
+            format_fo_order_line(spread_far),
+            format_fo_order_line(fo_order(2, kFut, Activity::Cancel, Side::Buy)),
+        });
+    FoTradeLine t;
+    t.trade_id = 20'240'410'906'000'001;
+    t.time = 91'566'000'000'100;
+    t.contract = kCall;
+    t.price = 1'460;
+    t.qty = 550;
+    t.buy_id = 3;
+    t.sell_id = 9;
+    FoTradeLine test_trade = t;
+    test_trade.contract = kTest;
+    const auto trades = dir.write("trades.txt",
+                                  {format_fo_trade_line(test_trade), format_fo_trade_line(t)});
+
+    const Day day = load_fo_day(orders, trades);
+    CHECK(day.segment == Segment::Fo);
+    CHECK(day.counts.order_lines == 7);
+    CHECK(day.counts.order_lines_test == 1);
+    CHECK(day.counts.trade_lines_test == 1);
+    REQUIRE(day.orders.size() == 6);
+    REQUIRE(day.trades.size() == 1);
+
+    // Three real contracts, in order of first appearance, each with its full description.
+    REQUIRE(day.instruments.size() == 3);
+    REQUIRE(day.contracts.size() == 3);
+    CHECK(day.instruments.name(0) == "HDFCBANK-FUTSTK-25Apr2024-0-FF");
+    CHECK(day.instruments.name(1) == "HDFCBANK-OPTSTK-25Apr2024-155000-CE");
+    CHECK(day.instruments.name(2) == "HDFCBANK-FUTSTK-30May2024-0-FF");
+    CHECK(day.contracts[1] == kCall);
+
+    // The two legs of order 3 sit on different contracts.
+    CHECK(day.orders[1].order_id == 3);
+    CHECK(day.orders[1].symbol == 1);
+    CHECK(day.orders[2].order_id == 3);
+    CHECK(day.orders[2].symbol == 0);
+    CHECK(day.orders[1].combination == Combination::TwoLeg);
+    CHECK(day.orders[0].combination == Combination::None);
+
+    // A negative spread price becomes a negative event price.
+    CHECK(day.orders[3].combination == Combination::Spread);
+    CHECK(day.orders[3].price == -205);
+    CHECK(day.orders[5].activity == Activity::Cancel);
+
+    CHECK(day.trades[0].symbol == 1);
+    CHECK(day.trades[0].trade_id == 20'240'410'906'000'001);
+}
+
+TEST_CASE("load_fo_day stops at the first bad line and says where", "[nse][day][fo]") {
+    TempDir dir;
+    std::string bad = format_fo_order_line(fo_order(2, kFut, Activity::Entry, Side::Buy));
+    bad[108] = '7';
+    const auto orders =
+        dir.write("orders.txt",
+                  {format_fo_order_line(fo_order(1, kFut, Activity::Entry, Side::Buy)), bad});
+    const auto trades = dir.write("trades.txt", {});
+    CHECK_THROWS_WITH(load_fo_day(orders, trades), ContainsSubstring("orders.txt:2: combination"));
+}
+
 TEST_CASE("load_day stops at the first bad line and says where", "[nse][day]") {
     TempDir dir;
     std::string bad = format_order_line(order(2, "ABC", Activity::Entry, 10, 10'000));

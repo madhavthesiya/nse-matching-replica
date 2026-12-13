@@ -1,6 +1,7 @@
 #include "nse/parse.hpp"
 
 #include <cstdio>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace nse::data {
@@ -54,7 +55,7 @@ struct Reader {
         return true;
     }
 
-    bool session(Session& out) const {
+    bool session(Session& out, std::string_view segment = "CASH") const {
         const std::string_view ri = at(0, 2);
         if (ri == "PO") {
             out = Session::PreOpen;
@@ -63,10 +64,66 @@ struct Reader {
         } else {
             return fail("record indicator", "expected PO or RM");
         }
-        if (at(2, 4) != "CASH") {
-            return fail("segment", "expected CASH");
+        if (at(2, 4) != segment) {
+            return fail("segment", segment == "CASH" ? "expected CASH" : "expected FAOb");
         }
         return true;
+    }
+
+    // A fixed-width text field that must be one of a few values.
+    bool one_of(std::size_t offset, std::size_t length,
+                std::initializer_list<std::string_view> allowed, const char* field,
+                std::string& out) const {
+        const std::string_view s = at(offset, length);
+        for (const std::string_view a : allowed) {
+            if (s == a) {
+                out.assign(s);
+                return true;
+            }
+        }
+        return fail(field, "not an allowed value");
+    }
+
+    // DDMmmYYYY, month in any letter case ("25Apr2024", "28JUN2012"). Kept as written.
+    bool expiry(std::size_t offset, std::string& out) const {
+        const std::string_view s = at(offset, 9);
+        const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+        const auto upper = [](char c) {
+            return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        };
+        bool ok = is_digit(s[0]) && is_digit(s[1]);
+        for (std::size_t i = 5; i < 9; ++i) {
+            ok = ok && is_digit(s[i]);
+        }
+        constexpr std::string_view kMonths = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC";
+        const std::string month{upper(s[2]), upper(s[3]), upper(s[4])};
+        const std::size_t at_month = kMonths.find(month);
+        ok = ok && at_month != std::string_view::npos && at_month % 3 == 0;
+        if (!ok) {
+            return fail("expiry", "expected DDMmmYYYY");
+        }
+        out.assign(s);
+        return true;
+    }
+
+    // Symbol 10, instrument 6, expiry 9, strike 8, option type 2: 35 bytes.
+    bool contract(std::size_t offset, Contract& c) const {
+        return symbol(offset, c.symbol) &&
+               one_of(offset + 10, 6, {"FUTIDX", "FUTSTK", "OPTIDX", "OPTSTK"}, "instrument",
+                      c.instrument) &&
+               expiry(offset + 16, c.expiry) && digits(offset + 25, 8, "strike", c.strike) &&
+               one_of(offset + 33, 2, {"CE", "PE", "CA", "PA", "FF"}, "option type",
+                      c.option_type);
+    }
+
+    bool combination(std::size_t offset, Combination& out) const {
+        switch (line[offset]) {
+        case '*': out = Combination::None; return true;
+        case '2': out = Combination::TwoLeg; return true;
+        case '3': out = Combination::ThreeLeg; return true;
+        case 'S': out = Combination::Spread; return true;
+        default: return fail("combination", "expected *, 2, 3 or S");
+        }
     }
 
     // Symbols are right-aligned and padded on the left with 'b'.
@@ -152,6 +209,32 @@ void put_digit(std::string& out, std::uint8_t value, const char* field) {
 }
 
 const char* session_text(Session s) { return s == Session::PreOpen ? "PO" : "RM"; }
+
+void put_text(std::string& out, const std::string& text, std::size_t width, const char* field) {
+    if (text.size() != width) {
+        throw std::invalid_argument(std::string(field) + ": must be " + std::to_string(width) +
+                                    " characters");
+    }
+    out += text;
+}
+
+void put_contract(std::string& out, const Contract& c) {
+    put_symbol(out, c.symbol);
+    put_text(out, c.instrument, 6, "instrument");
+    put_text(out, c.expiry, 9, "expiry");
+    put_digits(out, c.strike, 8, "strike");
+    put_text(out, c.option_type, 2, "option type");
+}
+
+char combination_char(Combination c) {
+    switch (c) {
+    case Combination::None: return '*';
+    case Combination::TwoLeg: return '2';
+    case Combination::ThreeLeg: return '3';
+    case Combination::Spread: return 'S';
+    }
+    throw std::invalid_argument("combination: unknown value");
+}
 
 } // namespace
 
@@ -264,6 +347,124 @@ std::string format_trade_line(const TradeLine& t) {
     put_digit(out, t.sell_client, "sell client");
     return out;
 }
+
+// --- F&O ---------------------------------------------------------------------
+
+std::optional<FoOrderLine> parse_fo_order_line(std::string_view raw, std::string* error) {
+    const std::string_view line = without_cr(raw);
+    const Reader r{line, error};
+    if (line.size() != kFoOrderLineLength) {
+        r.fail("F&O order line", "wrong length");
+        return std::nullopt;
+    }
+
+    FoOrderLine o;
+    std::int64_t id = 0;
+    const char side = line[36];
+    const char activity = line[37];
+    const char sign = line[111];
+    bool ok = r.session(o.session, "FAOb") && r.digits(6, 16, "order number", id) &&
+              r.digits(22, 14, "time", o.time);
+    if (ok && side != 'B' && side != 'S') {
+        ok = r.fail("side", "expected B or S");
+    }
+    if (ok && activity != '1' && activity != '3' && activity != '4') {
+        ok = r.fail("activity", "expected 1, 3 or 4");
+    }
+    ok = ok && r.contract(38, o.contract) &&
+         r.digits(73, 8, "disclosed quantity", o.disclosed) &&
+         r.digits(81, 8, "quantity", o.qty) && r.digits(89, 8, "price", o.price) &&
+         r.digits(97, 8, "trigger price", o.trigger) && r.flag(105, "market flag", o.market) &&
+         r.flag(106, "stop-loss flag", o.stop_loss) && r.flag(107, "IOC flag", o.ioc) &&
+         r.combination(108, o.combination) && r.digit(109, "algo indicator", o.algo) &&
+         r.digit(110, "client type", o.client);
+    if (ok && sign != 'Y' && sign != 'N') {
+        ok = r.fail("price sign", "expected Y or N");
+    }
+    if (!ok) {
+        return std::nullopt;
+    }
+    o.order_id = static_cast<OrderId>(id);
+    o.side = side == 'B' ? Side::Buy : Side::Sell;
+    o.activity = activity == '1'   ? Activity::Entry
+                 : activity == '3' ? Activity::Cancel
+                                   : Activity::Modify;
+    o.price_negative = sign == 'N';
+    return o;
+}
+
+std::optional<FoTradeLine> parse_fo_trade_line(std::string_view raw, std::string* error) {
+    const std::string_view line = without_cr(raw);
+    const Reader r{line, error};
+    if (line.size() != kFoTradeLineLength) {
+        r.fail("F&O trade line", "wrong length");
+        return std::nullopt;
+    }
+
+    FoTradeLine t;
+    std::int64_t trade_id = 0;
+    std::int64_t buy = 0;
+    std::int64_t sell = 0;
+    const bool ok =
+        r.session(t.session, "FAOb") && r.digits(6, 17, "trade number", trade_id) &&
+        r.digits(23, 14, "time", t.time) && r.contract(37, t.contract) &&
+        r.digits(72, 8, "price", t.price) && r.digits(80, 8, "quantity", t.qty) &&
+        r.digits(88, 16, "buy order number", buy) && r.digit(104, "buy algo", t.buy_algo) &&
+        r.digit(105, "buy client", t.buy_client) && r.digits(106, 16, "sell order number", sell) &&
+        r.digit(122, "sell algo", t.sell_algo) && r.digit(123, "sell client", t.sell_client);
+    if (!ok) {
+        return std::nullopt;
+    }
+    t.trade_id = static_cast<std::uint64_t>(trade_id);
+    t.buy_id = static_cast<OrderId>(buy);
+    t.sell_id = static_cast<OrderId>(sell);
+    return t;
+}
+
+std::string format_fo_order_line(const FoOrderLine& o) {
+    std::string out;
+    out.reserve(kFoOrderLineLength);
+    out += session_text(o.session);
+    out += "FAOb";
+    put_unsigned(out, o.order_id, 16, "order number");
+    put_digits(out, o.time, 14, "time");
+    out += o.side == Side::Buy ? 'B' : 'S';
+    out += o.activity == Activity::Entry ? '1' : o.activity == Activity::Cancel ? '3' : '4';
+    put_contract(out, o.contract);
+    put_digits(out, o.disclosed, 8, "disclosed quantity");
+    put_digits(out, o.qty, 8, "quantity");
+    put_digits(out, o.price, 8, "price");
+    put_digits(out, o.trigger, 8, "trigger price");
+    out += o.market ? 'Y' : 'N';
+    out += o.stop_loss ? 'Y' : 'N';
+    out += o.ioc ? 'Y' : 'N';
+    out += combination_char(o.combination);
+    put_digit(out, o.algo, "algo indicator");
+    put_digit(out, o.client, "client type");
+    out += o.price_negative ? 'N' : 'Y';
+    return out;
+}
+
+std::string format_fo_trade_line(const FoTradeLine& t) {
+    std::string out;
+    out.reserve(kFoTradeLineLength);
+    out += session_text(t.session);
+    out += "FAOb";
+    put_unsigned(out, t.trade_id, 17, "trade number");
+    put_digits(out, t.time, 14, "time");
+    put_contract(out, t.contract);
+    put_digits(out, t.price, 8, "price");
+    put_digits(out, t.qty, 8, "quantity");
+    put_unsigned(out, t.buy_id, 16, "buy order number");
+    put_digit(out, t.buy_algo, "buy algo");
+    put_digit(out, t.buy_client, "buy client");
+    put_unsigned(out, t.sell_id, 16, "sell order number");
+    put_digit(out, t.sell_algo, "sell algo");
+    put_digit(out, t.sell_client, "sell client");
+    return out;
+}
+
+// -----------------------------------------------------------------------------
 
 bool is_test_symbol(std::string_view symbol) {
     return symbol.find("NSETEST") != std::string_view::npos;

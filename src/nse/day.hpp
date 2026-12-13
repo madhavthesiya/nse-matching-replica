@@ -44,15 +44,28 @@ struct LoadCounts {
     std::size_t trade_lines_test = 0;
 };
 
+enum class Segment : std::uint8_t { Cm, Fo };
+
 struct Day {
+    Segment segment = Segment::Cm;
+    // CM: one instrument per (symbol, series). F&O: one per contract, interned as
+    // (underlying, contract_series(contract)), so names read "SBIN-FUTSTK-25Apr2024-0-FF".
     SymbolTable instruments;
-    std::vector<OrderEvent> orders; // file order, which is time order
-    std::vector<TradeEvent> trades; // file order, which is time order
+    std::vector<Contract> contracts; // F&O only: the contract of each SymbolId
+    std::vector<OrderEvent> orders;  // file order, which is time order
+    std::vector<TradeEvent> trades;  // file order, which is time order
     LoadCounts counts;
 };
 
 // Throws std::runtime_error naming the file, line number and reason on the first bad line.
 Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
+
+// The same for the F&O files. Each leg of a multi-leg or spread order is its own record, so
+// one order number can appear on several contracts.
+Day load_fo_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file);
+
+// "OPTSTK-25Apr2024-155000-CE": instrument, expiry, strike in paise, option type.
+std::string contract_series(const Contract& contract);
 
 // Tick size per instrument, inferred from the data (docs/rules/tick-size.md):
 // 5 paise if every order and trade price is a multiple of 5, otherwise 1 paisa.
@@ -65,6 +78,7 @@ struct DataFiles {
     std::filesystem::path bhavcopy;
 };
 DataFiles find_data_files(const std::filesystem::path& data_dir);
+DataFiles find_fo_data_files(const std::filesystem::path& data_dir); // no bhavcopy
 // $NSE_DATA_DIR, else ~/data/nse.
 std::filesystem::path default_data_dir();
 

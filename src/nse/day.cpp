@@ -126,6 +126,86 @@ Day load_day(const std::filesystem::path& orders_file, const std::filesystem::pa
     return day;
 }
 
+std::string contract_series(const Contract& c) {
+    return c.instrument + '-' + c.expiry + '-' + std::to_string(c.strike) + '-' + c.option_type;
+}
+
+Day load_fo_day(const std::filesystem::path& orders_file,
+                const std::filesystem::path& trades_file) {
+    Day day;
+    day.segment = Segment::Fo;
+    std::string line;
+    std::string error;
+
+    const auto intern = [&day](const Contract& c) {
+        const SymbolId id = day.instruments.intern(c.symbol, contract_series(c));
+        if (id == day.contracts.size()) {
+            day.contracts.push_back(c);
+        }
+        return id;
+    };
+
+    {
+        std::ifstream in = open_or_throw(orders_file);
+        std::size_t line_no = 0;
+        while (std::getline(in, line)) {
+            ++line_no;
+            const auto o = parse_fo_order_line(line, &error);
+            if (!o) {
+                bad_line(orders_file, line_no, error);
+            }
+            ++day.counts.order_lines;
+            if (is_test_symbol(o->contract.symbol)) {
+                ++day.counts.order_lines_test;
+                continue;
+            }
+            OrderEvent e;
+            e.time = o->time;
+            e.order_id = o->order_id;
+            e.symbol = intern(o->contract);
+            e.session = o->session;
+            e.activity = o->activity;
+            e.side = o->side;
+            e.market = o->market;
+            e.stop_loss = o->stop_loss;
+            e.ioc = o->ioc;
+            e.combination = o->combination;
+            e.disclosed = o->disclosed;
+            e.qty = o->qty;
+            e.price = o->price_negative ? -o->price : o->price;
+            e.trigger = o->trigger;
+            day.orders.push_back(e);
+        }
+    }
+    {
+        std::ifstream in = open_or_throw(trades_file);
+        std::size_t line_no = 0;
+        while (std::getline(in, line)) {
+            ++line_no;
+            const auto t = parse_fo_trade_line(line, &error);
+            if (!t) {
+                bad_line(trades_file, line_no, error);
+            }
+            ++day.counts.trade_lines;
+            if (is_test_symbol(t->contract.symbol)) {
+                ++day.counts.trade_lines_test;
+                continue;
+            }
+            TradeEvent e;
+            e.time = t->time;
+            e.trade_id = t->trade_id;
+            e.symbol = intern(t->contract);
+            e.session = t->session;
+            e.price = t->price;
+            e.qty = t->qty;
+            e.buy_id = t->buy_id;
+            e.sell_id = t->sell_id;
+            day.trades.push_back(e);
+        }
+    }
+    return day;
+}
+
 std::vector<Price> infer_tick_sizes(const Day& day) {
     std::vector<Price> gcd(day.instruments.size(), 0);
     for (const OrderEvent& o : day.orders) {
@@ -156,6 +236,14 @@ DataFiles find_data_files(const std::filesystem::path& data_dir) {
             }
         }
     }
+    return f;
+}
+
+DataFiles find_fo_data_files(const std::filesystem::path& data_dir) {
+    DataFiles f;
+    const std::filesystem::path fo = data_dir / "raw" / "fo" / "FAO";
+    f.orders = fo / "FAO_Orders_DDMMYYYY_XX.txt";
+    f.trades = fo / "FAO_Trades_DDMMYYYY_XX.txt";
     return f;
 }
 
