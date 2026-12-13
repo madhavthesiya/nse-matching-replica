@@ -5,6 +5,11 @@
 // result is always consistent. It proves the parser, the event model and the book
 // before any of our matching is judged (plan section 10.2).
 //
+// Both segments: CM starts from the pre-open auction; F&O has no pre-open in the sample,
+// so its books start empty at 09:15. An order is named by (order number, instrument),
+// because each leg of an F&O multi-leg or spread order is its own record on its own
+// contract, under one order number.
+//
 // Checks (success criterion S2):
 //   - no event or trade refers to an order that isn't live
 //   - no fill is larger than the order's remaining quantity
@@ -68,6 +73,13 @@ struct OracleReport {
     std::size_t stop_loss_trigger_records = 0; // NSE repeats the entry record on trigger
     std::size_t stop_loss_activated = 0;       // traded while waiting, with no trigger record
 
+    // --- F&O only (docs/data-format.md) -----------------------------------------
+    std::size_t multi_leg_entries = 0;     // entry records of 2-leg and 3-leg order legs
+    std::size_t legs_stopped_crossing = 0; // a leg's IOC remainder although its book still
+                                           // crossed: all-or-none evidence for PR 5.4
+    std::size_t spread_records = 0;        // spread-order records, kept out of the books
+    std::size_t spread_fills = 0;          // trades naming a spread leg (none in the sample)
+
     // --- S2 failures (all must be zero) ----------------------------------------
     std::size_t unknown_order_events = 0; // modify/cancel of an order that isn't live
     std::size_t unknown_trade_parties = 0;
@@ -101,6 +113,7 @@ struct OracleRules {
     bool iceberg_requeue = true;
 };
 
+// `bhavcopy` gives CM's previous closes; F&O passes an empty one.
 OracleReport run_oracle(const data::Day& day, const std::vector<data::BhavRow>& bhavcopy,
                         const OracleRules& rules = {});
 
@@ -134,7 +147,7 @@ public:
     // Indexes into day.trades of the NSE trades this event caused, in NSE's order.
     const std::vector<std::size_t>& trades_of(std::size_t event_index) const;
     const OrderBook& book(SymbolId symbol) const;
-    OrderSlice slice(OrderId id) const;
+    OrderSlice slice(OrderId id, SymbolId symbol) const;
     const OracleReport& report() const;
     OracleReport finish();
 

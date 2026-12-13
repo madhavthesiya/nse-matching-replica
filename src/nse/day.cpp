@@ -59,9 +59,8 @@ std::ifstream open_or_throw(const std::filesystem::path& file) {
     throw std::runtime_error(file.string() + ":" + std::to_string(line_no) + ": " + why);
 }
 
-} // namespace
-
-Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file) {
+Day load_cm_day(const std::filesystem::path& orders_file,
+                const std::filesystem::path& trades_file) {
     Day day;
     std::string line;
     std::string error;
@@ -126,9 +125,13 @@ Day load_day(const std::filesystem::path& orders_file, const std::filesystem::pa
     return day;
 }
 
+} // namespace
+
 std::string contract_series(const Contract& c) {
     return c.instrument + '-' + c.expiry + '-' + std::to_string(c.strike) + '-' + c.option_type;
 }
+
+namespace {
 
 Day load_fo_day(const std::filesystem::path& orders_file,
                 const std::filesystem::path& trades_file) {
@@ -206,6 +209,14 @@ Day load_fo_day(const std::filesystem::path& orders_file,
     return day;
 }
 
+} // namespace
+
+Day load_day(const std::filesystem::path& orders_file, const std::filesystem::path& trades_file,
+             Segment segment) {
+    return segment == Segment::Fo ? load_fo_day(orders_file, trades_file)
+                                  : load_cm_day(orders_file, trades_file);
+}
+
 std::vector<Price> infer_tick_sizes(const Day& day) {
     std::vector<Price> gcd(day.instruments.size(), 0);
     for (const OrderEvent& o : day.orders) {
@@ -223,8 +234,14 @@ std::vector<Price> infer_tick_sizes(const Day& day) {
     return ticks;
 }
 
-DataFiles find_data_files(const std::filesystem::path& data_dir) {
+DataFiles find_data_files(const std::filesystem::path& data_dir, Segment segment) {
     DataFiles f;
+    if (segment == Segment::Fo) {
+        const std::filesystem::path fo = data_dir / "raw" / "fo" / "FAO";
+        f.orders = fo / "FAO_Orders_DDMMYYYY_XX.txt";
+        f.trades = fo / "FAO_Trades_DDMMYYYY_XX.txt";
+        return f;
+    }
     const std::filesystem::path cm = data_dir / "raw" / "cm" / "CM segment";
     f.orders = cm / "CASH_Orders_DDMMYYYY.txt";
     f.trades = cm / "CASH_Trades_DDMMYYYY.txt";
@@ -236,14 +253,6 @@ DataFiles find_data_files(const std::filesystem::path& data_dir) {
             }
         }
     }
-    return f;
-}
-
-DataFiles find_fo_data_files(const std::filesystem::path& data_dir) {
-    DataFiles f;
-    const std::filesystem::path fo = data_dir / "raw" / "fo" / "FAO";
-    f.orders = fo / "FAO_Orders_DDMMYYYY_XX.txt";
-    f.trades = fo / "FAO_Trades_DDMMYYYY_XX.txt";
     return f;
 }
 

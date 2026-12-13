@@ -137,7 +137,7 @@ const Contract kTest{"151NSETEST", "FUTSTK", "27Nov2036", 0, "FF"};
 
 } // namespace
 
-TEST_CASE("load_fo_day gives every contract its own id and keeps legs apart", "[nse][day][fo]") {
+TEST_CASE("load_day (F&O) gives every contract its own id and keeps legs apart", "[nse][day][fo]") {
     TempDir dir;
     FoOrderLine spread_near = fo_order(4, kFut, Activity::Entry, Side::Sell, Combination::Spread);
     FoOrderLine spread_far = fo_order(4, kFarFut, Activity::Entry, Side::Buy, Combination::Spread);
@@ -168,7 +168,7 @@ TEST_CASE("load_fo_day gives every contract its own id and keeps legs apart", "[
     const auto trades = dir.write("trades.txt",
                                   {format_fo_trade_line(test_trade), format_fo_trade_line(t)});
 
-    const Day day = load_fo_day(orders, trades);
+    const Day day = load_day(orders, trades, Segment::Fo);
     CHECK(day.segment == Segment::Fo);
     CHECK(day.counts.order_lines == 7);
     CHECK(day.counts.order_lines_test == 1);
@@ -201,7 +201,7 @@ TEST_CASE("load_fo_day gives every contract its own id and keeps legs apart", "[
     CHECK(day.trades[0].trade_id == 20'240'410'906'000'001);
 }
 
-TEST_CASE("load_fo_day stops at the first bad line and says where", "[nse][day][fo]") {
+TEST_CASE("load_day (F&O) stops at the first bad line and says where", "[nse][day][fo]") {
     TempDir dir;
     std::string bad = format_fo_order_line(fo_order(2, kFut, Activity::Entry, Side::Buy));
     bad[108] = '7';
@@ -209,7 +209,20 @@ TEST_CASE("load_fo_day stops at the first bad line and says where", "[nse][day][
         dir.write("orders.txt",
                   {format_fo_order_line(fo_order(1, kFut, Activity::Entry, Side::Buy)), bad});
     const auto trades = dir.write("trades.txt", {});
-    CHECK_THROWS_WITH(load_fo_day(orders, trades), ContainsSubstring("orders.txt:2: combination"));
+    CHECK_THROWS_WITH(load_day(orders, trades, Segment::Fo),
+                      ContainsSubstring("orders.txt:2: combination"));
+    // The segment picks the layout: a CM load of an F&O file fails on the line length.
+    CHECK_THROWS_WITH(load_day(orders, trades), ContainsSubstring("orders.txt:1: "));
+}
+
+TEST_CASE("find_data_files gives each segment's files", "[nse][day][fo]") {
+    const DataFiles cm = find_data_files("/d");
+    CHECK(cm.orders == fs::path("/d/raw/cm/CM segment/CASH_Orders_DDMMYYYY.txt"));
+    CHECK(cm.trades == fs::path("/d/raw/cm/CM segment/CASH_Trades_DDMMYYYY.txt"));
+    const DataFiles fo = find_data_files("/d", Segment::Fo);
+    CHECK(fo.orders == fs::path("/d/raw/fo/FAO/FAO_Orders_DDMMYYYY_XX.txt"));
+    CHECK(fo.trades == fs::path("/d/raw/fo/FAO/FAO_Trades_DDMMYYYY_XX.txt"));
+    CHECK(fo.bhavcopy.empty());
 }
 
 TEST_CASE("load_day stops at the first bad line and says where", "[nse][day]") {

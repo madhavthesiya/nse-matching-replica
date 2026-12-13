@@ -1,8 +1,11 @@
 // replicate: replays the NSE sample day.
 //
 //   replicate --mode O|A|M [--data-dir DIR] [--without RULE]...
+//   replicate --segment fo --mode O [--data-dir DIR]
 //   replicate --report DIR [--machine FILE] [--data-dir DIR]
 //
+// --segment picks the cash market (cm, the default) or the F&O sample (fo). F&O has no
+// pre-open, so no Mode A; its Mode M and report come in later PRs (Stage-5 plan).
 // DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
 // inferred rules, to show what it is worth: self-trade, market-protection or
 // market-protection-min (the minimum absolute band only).
@@ -40,9 +43,10 @@ namespace {
 int usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s --mode O|A|M [--data-dir DIR] [--without RULE]...\n"
+                 "       %s --segment fo --mode O [--data-dir DIR]\n"
                  "       %s --report DIR [--machine FILE] [--data-dir DIR]\n"
                  "  RULE (Mode M): self-trade, market-protection, market-protection-min\n",
-                 argv0, argv0);
+                 argv0, argv0, argv0);
     return 2;
 }
 
@@ -53,12 +57,30 @@ void jiffies(const char* label, Jiffies value) {
                 1000.0 * static_cast<double>(value) / static_cast<double>(kJiffiesPerSecond));
 }
 
-void print_report(const replay::OracleReport& r, double ms) {
+void print_pre_open(const replay::OracleReport& r);
+void print_regular(const replay::OracleReport& r);
+
+void print_report(const replay::OracleReport& r, Segment segment, double ms) {
+    const bool fo = segment == Segment::Fo;
     std::printf("Mode O (oracle replay): NSE's own trades applied to our books\n");
+    std::printf("segment: %s\n", fo ? "F&O (books start empty at 09:15, no pre-open)" : "CM");
     std::printf("replay time: %.0f ms\n", ms);
     std::printf("window end (last regular-market jiffy, dropped): %s\n",
                 format_time_of_day(r.window_end).c_str());
 
+    if (fo) {
+        std::printf("\n== F&O orders\n");
+        line("multi-leg entry records (2-leg and 3-leg legs)", r.multi_leg_entries);
+        line("  leg stopped while its book still crossed", r.legs_stopped_crossing);
+        line("spread-order records (kept out of the books)", r.spread_records);
+        line("  trades with a spread leg", r.spread_fills);
+    } else {
+        print_pre_open(r);
+    }
+    print_regular(r);
+}
+
+void print_pre_open(const replay::OracleReport& r) {
     std::printf("\n== Pre-open and auction\n");
     line("pre-open order events", r.po_events);
     line("auction trades", r.po_auction_trades);
@@ -69,7 +91,9 @@ void print_report(const replay::OracleReport& r, double ms) {
     line("resting orders at 09:15:00", r.resting_orders_at_open);
     std::printf("  %-48s %016llx\n", "book hash at 09:15:00",
                 static_cast<unsigned long long>(r.book_hash_at_open));
+}
 
+void print_regular(const replay::OracleReport& r) {
     std::printf("\n== Regular market\n");
     line("order events replayed", r.rm_events);
     line("order events in the final jiffy (dropped)", r.rm_events_final_jiffy);
@@ -273,11 +297,19 @@ int main(int argc, char** argv) {
     std::string mode;
     fs::path report_dir;
     fs::path machine_file;
+    Segment segment = Segment::Cm;
     replay::MatchingRules rules;
+    bool without_given = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
             data_dir = argv[++i];
+        } else if (arg == "--segment" && i + 1 < argc) {
+            const std::string s = argv[++i];
+            if (s != "cm" && s != "fo") {
+                return usage(argv[0]);
+            }
+            segment = s == "fo" ? Segment::Fo : Segment::Cm;
         } else if (arg == "--mode" && i + 1 < argc) {
             mode = argv[++i];
         } else if (arg == "--report" && i + 1 < argc) {
@@ -285,6 +317,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--machine" && i + 1 < argc) {
             machine_file = argv[++i];
         } else if (arg == "--without" && i + 1 < argc) {
+            without_given = true;
             const std::string rule = argv[++i];
             if (rule == "self-trade") {
                 rules.self_trade_prevention = false;
@@ -302,11 +335,15 @@ int main(int argc, char** argv) {
     if (report_dir.empty() ? mode != "O" && mode != "A" && mode != "M" : !mode.empty()) {
         return usage(argv[0]);
     }
+    if (segment == Segment::Fo && (mode != "O" || without_given)) {
+        return usage(argv[0]); // F&O: Mode O only, for now
+    }
 
     try {
-        const DataFiles files = find_data_files(data_dir);
-        const Day day = load_day(files.orders, files.trades);
-        const auto bhav = load_bhavcopy(files.bhavcopy);
+        const DataFiles files = find_data_files(data_dir, segment);
+        const Day day = load_day(files.orders, files.trades, segment);
+        const auto bhav =
+            segment == Segment::Cm ? load_bhavcopy(files.bhavcopy) : std::vector<BhavRow>{};
         const auto t0 = std::chrono::steady_clock::now();
         if (!report_dir.empty()) {
             return write_report(day, bhav, rules, report_dir, machine_file);
@@ -327,7 +364,7 @@ int main(int argc, char** argv) {
         }
         const replay::OracleReport report = replay::run_oracle(day, bhav);
         const auto t1 = std::chrono::steady_clock::now();
-        print_report(report, std::chrono::duration<double, std::milli>(t1 - t0).count());
+        print_report(report, segment, std::chrono::duration<double, std::milli>(t1 - t0).count());
         return report.s2_failures() == 0 ? 0 : 1;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "replicate: %s\n", e.what());
