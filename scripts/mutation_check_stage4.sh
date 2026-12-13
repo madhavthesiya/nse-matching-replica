@@ -292,3 +292,5 @@ run_tsan "pipeline: slot freed before it is read" $RX '            on_datagram(d
             ring.pop();
             on_datagram(d->socket, std::span<const std::byte>(d->bytes, d->length), copy.received);' "[pipeline]"
 echo "caught $caught of $total"
+# Exit 1 unless every mutant was caught (a SKIP, BUILD or MISSED counts against it).
+[ "$caught" -eq "$total" ]
