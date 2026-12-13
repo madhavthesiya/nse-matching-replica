@@ -1,0 +1,126 @@
+# Stage 4 latency harness: scripts/latency_run.sh (derived timings only; no raw NSE records)
+# Commit: 1b150c99f374. Feed: mtbt_encode output on NSE's 10 Apr 2024 CM sample (281,825 messages,
+# 4 streams, lines A and B, B 200 us behind). Release build. Loopback multicast, WSL2.
+# Repetitions: 1, configurations rotated. CPUs: sender 6, Version A 2,
+# Version B receiving 2 / applying 4 ("floating": receiver not pinned).
+# net.core.rmem_max = 212992
+# rmem_max < 33554432: the 32 MB full-speed rows were skipped.
+# A SMOKE RUN on the shared laptop (SMOKE=1): NOT a quiet-machine measurement.
+
+## Machine
+{
+  "timestamp_utc": "2026-12-13T11:08:38Z",
+  "git_sha": "1b150c99f374",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835316,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Paced: rate:100000
+
+Microseconds, medians over repetitions. applied: send -> applied to the book. first copy:
+send -> the first copy read, from either line. p50 range: lowest and highest run median.
+syscalls/dgram: read system calls per datagram, empty ones included. cores: process CPU
+time over the run's active time. drops: kernel drops, all runs. late: the sender's worst
+lateness against its schedule, median over runs. At a fixed rate it is the sender falling
+behind, for one preemption or for good; in realtime it is the opening burst (every message
+of the pre-open book is due at once). Latency starts when a packet actually left.
+
+| configuration | ok | p50 applied | p50 range | p99 applied | p99.9 applied | max applied | p50 first copy | p99 first copy | syscalls/dgram | cores | drops | recovered | late |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A recv busy (A/A) | 1/1 | 6.8 | — | 229.4 | 6029.3 | 12874.9 | 6.4 | 227.3 | 14.36 | 1.08 | 0 | 0 | 814296.0 |
+| A recvmmsg busy | 1/1 | 8.1 | — | 266.2 | 5963.8 | 11268.0 | 7.7 | 249.9 | 8.57 | 1.07 | 0 | 0 | 588334.3 |
+| A recv block | 1/1 | 7.9 | — | 182.3 | 3932.2 | 7730.7 | 7.5 | 180.2 | 1.65 | 0.65 | 0 | 0 | 507480.6 |
+| A recvmmsg block | 1/1 | 8.4 | — | 258.0 | 19136.5 | 21489.2 | 7.8 | 227.3 | 0.70 | 0.67 | 581 | 283 | 463205.1 |
+| B recv busy | 1/1 | 7.9 | — | 364.5 | 7864.3 | 13560.0 | 7.0 | 229.4 | 11.76 | 2.15 | 0 | 0 | 771391.0 |
+| B recvmmsg busy | 1/1 | 9.0 | — | 368.6 | 8912.9 | 16534.1 | 7.9 | 122.9 | 8.65 | 2.15 | 0 | 0 | 708462.9 |
+| B recv block | 1/1 | 10.4 | — | 270.3 | 9699.3 | 13548.5 | 9.2 | 165.9 | 1.67 | 1.70 | 0 | 0 | 1365364.5 |
+| B recvmmsg block | 1/1 | 12.8 | — | 344.1 | 4718.6 | 14819.1 | 11.3 | 241.7 | 0.68 | 1.69 | 0 | 0 | 2039164.0 |
+| A recv busy floating | 1/1 | 7.1 | — | 188.4 | 5898.2 | 13665.1 | 6.7 | 186.4 | 12.63 | 1.08 | 0 | 0 | 717321.4 |
+| B recv busy floating | 1/1 | 11.4 | — | 704.5 | 17301.5 | 20953.8 | 10.0 | 352.3 | 13.21 | 2.16 | 0 | 0 | 2703009.6 |
+| A recv busy | 1/1 | 6.6 | — | 270.3 | 12058.6 | 15660.4 | 6.2 | 266.2 | 12.59 | 1.08 | 0 | 0 | 408466.7 |
+
+A/A pair (the same configuration twice per repetition): the noise floor.
+- p50: 6.6 vs 6.8 µs, gap 0.2 µs (3%)
+- p99: 270.3 vs 229.4 µs, gap 40.9 µs (15%)
+- p99.9: 12058.6 vs 6029.3 µs, gap 6029.3 µs (50%)
+
+## Paced: rate:25000
+
+Microseconds, medians over repetitions. applied: send -> applied to the book. first copy:
+send -> the first copy read, from either line. p50 range: lowest and highest run median.
+syscalls/dgram: read system calls per datagram, empty ones included. cores: process CPU
+time over the run's active time. drops: kernel drops, all runs. late: the sender's worst
+lateness against its schedule, median over runs. At a fixed rate it is the sender falling
+behind, for one preemption or for good; in realtime it is the opening burst (every message
+of the pre-open book is due at once). Latency starts when a packet actually left.
+
+| configuration | ok | p50 applied | p50 range | p99 applied | p99.9 applied | max applied | p50 first copy | p99 first copy | syscalls/dgram | cores | drops | recovered | late |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A recv busy (A/A) | 1/1 | 5.1 | — | 86.0 | 4259.8 | 12028.2 | 4.7 | 82.9 | 71.06 | 1.08 | 0 | 0 | 7647.1 |
+| A recvmmsg busy | 1/1 | 6.8 | — | 2490.4 | 9044.0 | 15446.0 | 6.3 | 2457.6 | 43.46 | 1.08 | 0 | 0 | 12575.7 |
+| A recv block | 1/1 | 33.3 | — | 139.3 | 2687.0 | 9350.2 | 32.8 | 137.2 | 1.91 | 0.27 | 0 | 0 | 5029.4 |
+| A recvmmsg block | 1/1 | 33.8 | — | 147.5 | 3113.0 | 11331.1 | 33.3 | 143.4 | 0.91 | 0.27 | 0 | 0 | 6097.4 |
+| B recv busy | 1/1 | 6.5 | — | 137.2 | 3375.1 | 9908.9 | 5.6 | 67.6 | 54.90 | 2.16 | 0 | 0 | 5396.3 |
+| B recvmmsg busy | 1/1 | 7.0 | — | 118.8 | 3604.5 | 10366.0 | 6.3 | 64.5 | 43.74 | 2.16 | 0 | 0 | 5857.7 |
+| B recv block | 1/1 | 37.4 | — | 196.6 | 4915.2 | 11422.0 | 36.4 | 159.7 | 1.85 | 1.37 | 0 | 0 | 5208.1 |
+| B recvmmsg block | 1/1 | 37.4 | — | 208.9 | 3407.9 | 11633.4 | 36.4 | 163.8 | 0.87 | 1.37 | 0 | 0 | 6470.8 |
+| A recv busy floating | 1/1 | 4.4 | — | 55.8 | 1835.0 | 9889.1 | 4.0 | 54.3 | 85.47 | 1.08 | 0 | 0 | 4115.3 |
+| B recv busy floating | 1/1 | 6.0 | — | 100.4 | 1736.7 | 10326.1 | 5.3 | 56.3 | 61.15 | 2.16 | 0 | 0 | 4031.3 |
+| A recv busy | 1/1 | 4.3 | — | 53.8 | 1916.9 | 7793.1 | 3.9 | 51.2 | 87.35 | 1.08 | 0 | 0 | 5956.4 |
+
+A/A pair (the same configuration twice per repetition): the noise floor.
+- p50: 4.3 vs 5.1 µs, gap 0.8 µs (16%)
+- p99: 53.8 vs 86.0 µs, gap 32.2 µs (37%)
+- p99.9: 1916.9 vs 4259.8 µs, gap 2342.9 µs (55%)
+
+## Paced: realtime:1
+
+Microseconds, medians over repetitions. applied: send -> applied to the book. first copy:
+send -> the first copy read, from either line. p50 range: lowest and highest run median.
+syscalls/dgram: read system calls per datagram, empty ones included. cores: process CPU
+time over the run's active time. drops: kernel drops, all runs. late: the sender's worst
+lateness against its schedule, median over runs. At a fixed rate it is the sender falling
+behind, for one preemption or for good; in realtime it is the opening burst (every message
+of the pre-open book is due at once). Latency starts when a packet actually left.
+
+| configuration | ok | p50 applied | p50 range | p99 applied | p99.9 applied | max applied | p50 first copy | p99 first copy | syscalls/dgram | cores | drops | recovered | late |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A recv busy (A/A) | 1/1 | 4.0 | — | 62.5 | 2293.8 | 5034.5 | 3.7 | 59.9 | 96.17 | 1.09 | 6 | 0 | 825064.2 |
+| A recvmmsg busy | 1/1 | 4.4 | — | 100.4 | 2850.8 | 4410.9 | 4.0 | 93.2 | 75.91 | 1.08 | 20 | 0 | 728718.9 |
+| A recv block | 1/1 | 7.9 | — | 161.8 | 3538.9 | 5079.5 | 7.4 | 157.7 | 1.67 | 0.17 | 86 | 34 | 1112519.8 |
+| A recvmmsg block | 1/1 | 8.4 | — | 393.2 | 6225.9 | 20176.2 | 7.7 | 303.1 | 0.69 | 0.19 | 99 | 39 | 1156515.7 |
+| B recv busy | 1/1 | 5.1 | — | 111.6 | 4063.2 | 5770.8 | 4.4 | 42.0 | 66.26 | 2.16 | 0 | 0 | 800935.1 |
+| B recvmmsg busy | 1/1 | 6.6 | — | 258.0 | 6160.4 | 9647.8 | 5.8 | 64.5 | 49.23 | 2.22 | 0 | 0 | 1055007.9 |
+| B recv block | 1/1 | 10.5 | — | 233.5 | 5505.0 | 9491.5 | 9.3 | 143.4 | 1.66 | 1.30 | 0 | 0 | 1476300.0 |
+| B recvmmsg block | 1/1 | 12.0 | — | 258.0 | 8519.7 | 11930.0 | 10.5 | 155.6 | 0.68 | 1.34 | 0 | 0 | 1551158.7 |
+| A recv busy floating | 1/1 | 4.0 | — | 53.2 | 1310.7 | 4983.9 | 3.7 | 51.2 | 98.95 | 1.09 | 0 | 0 | 835289.3 |
+| B recv busy floating | 1/1 | 5.1 | — | 113.7 | 1982.5 | 6205.9 | 4.4 | 45.1 | 67.88 | 2.14 | 0 | 0 | 832951.0 |
+| A recv busy | 1/1 | 4.6 | — | 442.4 | 8912.9 | 11169.1 | 4.2 | 348.2 | 90.17 | 1.08 | 434 | 162 | 1005659.9 |
+
+A/A pair (the same configuration twice per repetition): the noise floor.
+- p50: 4.6 vs 4.0 µs, gap 0.6 µs (13%)
+- p99: 442.4 vs 62.5 µs, gap 379.9 µs (86%)
+- p99.9: 8912.9 vs 2293.8 µs, gap 6619.1 µs (74%)
+
+## Full speed (pace max)
+
+rcvbuf: bytes requested (the kernel grants double, capped at 2 × rmem_max). msgs/s: messages
+applied ÷ the receiver's active time. sent/s: packets per line per second the sender managed.
+Latency at full speed is queueing behind the burst, not a per-message cost.
+
+| configuration | ok | msgs/s applied | sent/s per line | drops (median) | drops (max) | recovered | p50 applied | p99 applied | cores |
+|---|---|---|---|---|---|---|---|---|---|
+| A recvmmsg busy rcvbuf=212992 | 1/1 | 163,093 | 163,093 | 243 | 243 | 91 | 4.4 | 245.8 | 1.08 |
+| B recv busy rcvbuf=212992 | 1/1 | 109,702 | 109,702 | 734 | 734 | 331 | 6.0 | 442.4 | 2.15 |
+| A recv busy rcvbuf=212992 | 1/1 | 115,313 | 115,313 | 31 | 31 | 0 | 5.2 | 147.5 | 1.08 |
+
+Runs complete and verified message by message: 36 of 36.

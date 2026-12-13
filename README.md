@@ -7,7 +7,8 @@ engine written from scratch produce the same trades NSE actually made, and the s
 prices?
 
 > **Status:** Stages 1 (matching engine), 2 (replicating NSE) and 3 (speed: 2.2× faster, zero heap
-> allocations in the hot path) complete.
+> allocations in the hot path) complete. Stage 4 (the engine's output published as NSE's
+> MTBT feed over UDP multicast, with recovery) is complete except its quiet-machine latency runs.
 > Every number in this README comes from a committed file in `results/`.
 
 ## What this project does
@@ -22,6 +23,9 @@ prices?
    quantity) with NSE's own trade log.
 4. **Speed:** per-event latency on that opening burst, measured with the CPU's cycle counter,
    with zero heap allocations in the hot path.
+5. **Market-data feed:** publishes what the engine did as NSE's tick-by-tick multicast feed
+   (MTBT), on two lines, with tick recovery and snapshots. A feed handler rebuilds every
+   book from it, and is checked message by message under packet loss of up to 50% per line.
 
 ## Stage 1: the matching engine core
 
@@ -208,6 +212,79 @@ scripts/bench_compare.sh run 1d57427 HEAD       # time them (quiet machine)
 scripts/profile_cachegrind.sh HEAD              # simulated cache and branch profile
 ```
 
+## Stage 4: the feed on the network
+
+The engine's run on the sample is published the way NSE publishes its market: as an MTBT
+feed (NSE's multicast tick-by-tick format, from its published spec), carried over UDP
+multicast on two lines. A feed handler rebuilds the book from it. Everything runs on one
+machine over the loopback interface.
+
+```
+engine (Mode M) ──> mtbt_encode ──> feed.mtbt ──> mtbt_sender ══ line A ══╗
+                                                  │           ══ line B ══╬══> mtbt_receiver ──> book
+                                                  └─ recovery server (TCP) <──── gaps, snapshots
+```
+
+| Part | What it does | Where |
+| --- | --- | --- |
+| Encoder | Turns every order the engine accepted and every trade it made into MTBT messages, on 4 streams | [docs/nse-format.md](docs/nse-format.md) |
+| Sender | Pacing (full speed, fixed rate, or the exchange's own timing); line B 200 µs behind A; heartbeats; seeded fault injection (drops, bursts, duplicates, reordering) | [docs/network.md](docs/network.md) |
+| Receiver | Takes the first copy from either line, puts packets back in order in a fixed ring, applies them to its book. Version A: one thread. Version B: a receiving thread and an applying thread joined by a lock-free SPSC ring | [docs/network.md](docs/network.md) |
+| Recovery | A message lost on both lines is asked for again over TCP, within the spec's limits (300,000 messages per request, 10 ms between requests). A stream too far behind loads a snapshot instead | [docs/recovery.md](docs/recovery.md) |
+
+The spec leaves some cases open: icebergs, market-order remainders, and a timestamp field
+listed as 4 bytes that must be 8. Each one is a written assumption in
+[docs/nse-format.md](docs/nse-format.md), not presented as NSE's behaviour.
+
+**The feed is right** ([results/stage4-encoder-check.txt](results/stage4-encoder-check.txt)).
+The feed has 281,825 messages: 189,471 new orders, 61,634 modifies, 15,390 cancels and
+15,330 trades. Decoded from disk alone:
+
+- the receiver's book equals the engine's after every one of the 139,797 events;
+- the 09:15 opening books of all 607 instruments equal the engine's, and their order counts equal the golden file from Stage 2;
+- the books at the end of the sample are all equal too.
+
+**It survives the network.** In every run below, the receiver's book is checked against the
+feed file after **every message** (all 281,825 states), and then instrument by instrument.
+
+- [results/stage4-udp-run.txt](results/stage4-udp-run.txt): 11 scenarios, all pass. They include:
+  - line A silent (B carries everything);
+  - 5% drops, bursts of 16, duplicates and reordering on *both* lines;
+  - a receiver that joins 2 s late and starts from snapshots;
+  - both lines losing 1% with recovery switched off: it stops at the first gap it cannot fill, with nothing applied wrongly.
+- [results/stage4-loss-sweep.txt](results/stage4-loss-sweep.txt): **54 of 54 runs** complete and verified, from 0 to 50% loss per line (independently on each line, plus duplicates and reordering), at 100K messages a second, 3 seeds each.
+
+**Where it breaks.** On this sample, completion never fails: the whole feed fits in one
+recovery request. Latency breaks, between 1% and 5% loss per line
+([docs/recovery.md](docs/recovery.md)):
+
+| loss per line | recovery | median send → applied | p99 | resent |
+| --- | --- | --- | --- | --- |
+| 1% | ticks | 5.1 µs | 3.1 ms | 0.1% of the feed |
+| 5% | ticks | 9.6 ms | 432 ms | 51% |
+| 50% | ticks | 327 ms | 2.11 s | 99.5% |
+| 50% | ticks + snapshots | 36.7 ms | 780 ms | 54% |
+
+The arithmetic explains it. Messages lost on both lines open holes at p² × 100,000 a
+second, and the 10 ms rule allows about 100 requests a second. The two meet near 3.2%:
+above it, the receiver must ask for wide spans and gets most of them back as duplicates.
+(These sweep latencies come from a shared laptop. The point is the shape, not the
+microseconds.)
+
+**Tested like the engine.** Every part has unit tests, and the feed runs end to end over
+loopback multicast in CI. The SPSC ring and Version B also run under ThreadSanitizer.
+`scripts/mutation_check_stage4.sh` plants 107 bugs in the encoder, the book builder and
+the network code, one at a time, and every one must make a test fail. Five are threading
+bugs that x86 hides from ordinary tests: four weakened memory orderings, and a ring slot
+freed before it is read. Those five are built under ThreadSanitizer.
+
+```bash
+scripts/encoder_check.sh    # build the feed, check it from its bytes alone
+scripts/feed_run.sh         # the 11 network scenarios
+scripts/loss_sweep.sh       # 0-50% loss per line
+scripts/latency_run.sh      # the latency harness (quiet machine)
+```
+
 ## Data
 
 The input is NSE's free public sample of historical order and trade data, covering the first
@@ -237,18 +314,22 @@ cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset
 | `release` | `-O2`, for benchmarks |
 | `release-native` | `-O2 -march=native` |
 | `release-o3`, `release-lto`, `release-all` | `-O3`; link-time optimisation; `-O3 -march=native` with LTO (Stage 3 measured none as faster than `-O2`) |
+| `tsan` | ThreadSanitizer, for the threaded tests: `setarch "$(uname -m)" -R ./build/tsan/tests/unit_tests "[spsc],[pipeline],[recovery],[snapshot]"` |
 
 ## Repository layout
 
 ```
-src/        core/ matching/ auction/ nse/ replay/ testkit/
-apps/       replicate, replay_bench, diff_fuzz, nse_stats
+src/        core/ matching/ auction/ nse/ replay/ testkit/ timing/
+            mtbt/ (the MTBT codec) feed/ (feed builder, receiver's book) net/ (sender, receiver, recovery)
+apps/       replicate, replay_bench, diff_fuzz, nse_stats, mtbt_encode, mtbt_sender, mtbt_receiver
 tests/      unit/, golden/ (derived hashes of every result)
 tools/      python_check/ (independent Python replication)
 scripts/    fetch_data.sh, replicate.sh, golden_check.sh, bench_baseline.sh, bench_compare.sh,
-            profile_cachegrind.sh, mutation_check.sh, machine_info.sh
-results/    replication and benchmark output, each with machine info
-docs/       data-format.md, matching-rules.md, rules/ (inferred NSE rules), decisions/
+            profile_cachegrind.sh, mutation_check.sh, mutation_check_stage4.sh, machine_info.sh,
+            encoder_check.sh, feed_run.sh, loss_sweep.sh, latency_run.sh
+results/    replication, benchmark and feed output, each with machine info
+docs/       data-format.md, matching-rules.md, rules/ (inferred NSE rules), decisions/,
+            nse-format.md, network.md, recovery.md
 ```
 
 ## Honest scope
@@ -258,3 +339,7 @@ docs/       data-format.md, matching-rules.md, rules/ (inferred NSE rules), deci
 - NSE rules that are not fully documented (for example stop-loss triggering and disclosed
   quantity) are inferred from the data. Each inference is written up in `docs/rules/` with its
   evidence, and its results are reported separately.
+- The feed is NSE's published MTBT format, but it carries this engine's output, not NSE's
+  own feed, and it was never tested against NSE's systems. It runs over loopback on one
+  laptop (WSL2): no network card, no switch, no kernel bypass. Its latencies describe this
+  machine's kernel path, not a colocated feed handler.

@@ -15,6 +15,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <thread>
+#include <time.h>
 #include <utility>
 #include <variant>
 
@@ -22,9 +23,18 @@ namespace nse::net {
 
 namespace {
 
+// While blocked in epoll_wait, wake at least this often (recovery, the end of the run).
+constexpr int kBlockTimeoutMs = 1;
+
+// CPU time used so far by every thread of this process.
+std::int64_t process_cpu_ns() noexcept {
+    timespec ts{};
+    ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+}
+
 // One ring slot: a datagram and where it came from. 64 bytes, one cache line, so the two
 // threads never share a line except the slot being handed over.
-constexpr std::size_t kMaxDatagram = 48; // MTBT's largest packet is 45 bytes
 struct alignas(64) Datagram {
     std::int64_t received;
     std::uint16_t socket;
@@ -328,7 +338,10 @@ bool Receiver::pass_done(bool any, std::int64_t now, RunClock& clock) {
         any = true;
     }
     if (any) {
-        clock.first = report_.started ? clock.first : now;
+        if (!report_.started) {
+            clock.first = now;
+            clock.cpu_first = process_cpu_ns();
+        }
         report_.started = true;
         clock.last = now;
         if (all_done()) {
@@ -341,61 +354,56 @@ bool Receiver::pass_done(bool any, std::int64_t now, RunClock& clock) {
     return config_.max_run > 0 && now - clock.start >= config_.max_run;
 }
 
+std::vector<int> Receiver::socket_fds() const {
+    std::vector<int> fds;
+    fds.reserve(sockets_.size());
+    for (const Socket& s : sockets_) {
+        fds.push_back(s.fd.get());
+    }
+    return fds;
+}
+
 ReceiverReport Receiver::run_single() {
-    std::byte buffer[2048];
+    SocketReader reader(socket_fds(), config_.read_call, config_.wait, config_.read_batch);
     const bool stamp = !config_.send_times.empty();
-    RunClock clock{now_ns(), 0, 0};
+    RunClock clock{now_ns(), 0, 0, 0};
+    const auto on = [this](std::uint32_t socket, std::span<const std::byte> bytes, std::int64_t received) {
+        on_datagram(socket, bytes, received);
+    };
     for (;;) {
-        bool any = false;
-        for (std::size_t i = 0; i < sockets_.size(); ++i) {
-            for (;;) {
-                const ssize_t n = ::recv(sockets_[i].fd.get(), buffer, sizeof buffer, MSG_DONTWAIT);
-                if (n <= 0) {
-                    break; // EAGAIN: nothing more on this socket for now
-                }
-                any = true;
-                on_datagram(i, std::span<const std::byte>(buffer, static_cast<std::size_t>(n)), stamp ? now_ns() : 0);
-            }
-        }
+        const bool any = reader.pass(stamp, kBlockTimeoutMs, on) > 0;
         if (pass_done(any, now_ns(), clock)) {
             break;
         }
     }
+    report_.reads = reader.counters();
     return finish(clock);
 }
 
 ReceiverReport Receiver::run_pipeline() {
     SpscRing<Datagram> ring(config_.pipeline_ring);
+    // Built here, used only by the receiving thread until join(); then its counters are read.
+    SocketReader reader(socket_fds(), config_.read_call, config_.wait, config_.read_batch);
     std::atomic<bool> stop{false};
-    std::size_t oversize = 0; // the receiving thread's counters: read only after join()
-    std::size_t full = 0;
+    std::size_t full = 0; // the receiving thread's counter: read only after join()
     std::thread rx([&] {
         Datagram d{};
-        while (!stop.load(std::memory_order_relaxed)) {
-            for (std::size_t i = 0; i < sockets_.size(); ++i) {
-                for (;;) {
-                    // MSG_TRUNC: the datagram's real length, even if it does not fit.
-                    const ssize_t n = ::recv(sockets_[i].fd.get(), d.bytes, sizeof d.bytes, MSG_DONTWAIT | MSG_TRUNC);
-                    if (n <= 0) {
-                        break;
-                    }
-                    if (static_cast<std::size_t>(n) > sizeof d.bytes) {
-                        ++oversize; // not an MTBT packet
-                        continue;
-                    }
-                    d.received = now_ns();
-                    d.socket = static_cast<std::uint16_t>(i);
-                    d.length = static_cast<std::uint8_t>(n);
-                    if (!ring.try_push(d)) {
-                        ++full; // wait for the consumer; the kernel buffer takes the burst
-                        while (!ring.try_push(d)) {
-                            if (stop.load(std::memory_order_relaxed)) {
-                                return;
-                            }
-                        }
+        const auto push = [&](std::uint32_t socket, std::span<const std::byte> bytes, std::int64_t received) {
+            d.received = received;
+            d.socket = static_cast<std::uint16_t>(socket);
+            d.length = static_cast<std::uint8_t>(bytes.size()); // the reader caps it at kMaxDatagram
+            std::memcpy(d.bytes, bytes.data(), bytes.size());
+            if (!ring.try_push(d)) {
+                ++full; // wait for the consumer; the kernel buffer takes the burst
+                while (!ring.try_push(d)) {
+                    if (stop.load(std::memory_order_relaxed)) {
+                        return; // the run is over: this datagram is not needed
                     }
                 }
             }
+        };
+        while (!stop.load(std::memory_order_relaxed)) {
+            reader.pass(true, kBlockTimeoutMs, push);
         }
     });
     // Whatever happens below, the receiving thread is stopped and joined.
@@ -420,7 +428,7 @@ ReceiverReport Receiver::run_pipeline() {
         report_.rx_cpus = CPU_COUNT(&set);
     }
 
-    RunClock clock{now_ns(), 0, 0};
+    RunClock clock{now_ns(), 0, 0, 0};
     for (;;) {
         bool any = false;
         for (int k = 0; k < 256; ++k) { // a batch, then the bookkeeping
@@ -438,13 +446,15 @@ ReceiverReport Receiver::run_pipeline() {
     }
     stop.store(true, std::memory_order_relaxed);
     rx.join(); // before reading its counters
-    report_.decode_errors += oversize;
+    report_.reads = reader.counters();
     report_.ring_full = full;
     return finish(clock);
 }
 
 ReceiverReport Receiver::finish(const RunClock& clock) {
     report_.elapsed_ns = clock.last - clock.first;
+    report_.cpu_ns = report_.started ? process_cpu_ns() - clock.cpu_first : 0;
+    report_.decode_errors += report_.reads.oversize; // not MTBT packets
     report_.book = book_.counters();
     bool stuck = false;
     for (std::size_t s = 1; s < sequencers_.size(); ++s) {

@@ -11,6 +11,11 @@
 // ring; --rx-cpu and --apply-cpu pin them.
 // With --snapshot-behind N (and --recovery-port), a stream that joined late or fell N
 // messages behind loads a snapshot instead of asking for every tick.
+// --read recv|recvmmsg[:BATCH] and --wait busy|block choose how the sockets are read
+// (src/net/socket_reader.hpp); scripts/latency_run.sh compares them.
+//
+// Two lines for scripts: "summary:" (fields in a fixed order: scripts/loss_sweep.sh reads
+// them by position; add new fields to "perf:" instead) and "perf:" (key=value).
 
 #include "mtbt/master.hpp"
 #include "net/feed_file.hpp"
@@ -111,13 +116,35 @@ int main(int argc, char** argv) {
                 config.max_run = static_cast<std::int64_t>(std::stod(argv[++i]) * 1e9);
             } else if (arg == "--snapshot-behind" && more) {
                 config.snapshot_behind = static_cast<std::int32_t>(std::stol(argv[++i]));
+            } else if (arg == "--read" && more) {
+                const std::string read = argv[++i];
+                if (read == "recv") {
+                    config.read_call = ReadCall::Recv;
+                } else if (read.rfind("recvmmsg", 0) == 0 && (read.size() == 8 || read[8] == ':')) {
+                    config.read_call = ReadCall::Recvmmsg;
+                    if (read.size() > 8) {
+                        config.read_batch = static_cast<std::size_t>(std::stoul(read.substr(9)));
+                    }
+                } else {
+                    throw std::invalid_argument("bad --read: " + read + " (recv or recvmmsg[:BATCH])");
+                }
+            } else if (arg == "--wait" && more) {
+                const std::string wait = argv[++i];
+                if (wait == "busy") {
+                    config.wait = WaitMode::BusyPoll;
+                } else if (wait == "block") {
+                    config.wait = WaitMode::Block;
+                } else {
+                    throw std::invalid_argument("bad --wait: " + wait + " (busy or block)");
+                }
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--master CSV] [--verify FEED] [--lines ab|a|b] [--rcvbuf BYTES]\n"
                              "          [--ring N] [--idle-ms MS] [--start-timeout-s S] [--max-run-s S]\n"
                              "          [--send-times PATH | --no-send-times] [--interface ADDR]\n"
                              "          [--recovery-port PORT [--gap-timeout-us US] [--snapshot-behind N]]\n"
-                             "          [--pipeline [--pipeline-ring N] [--rx-cpu CPU] [--apply-cpu CPU]]\n",
+                             "          [--pipeline [--pipeline-ring N] [--rx-cpu CPU] [--apply-cpu CPU]]\n"
+                             "          [--read recv|recvmmsg[:BATCH]] [--wait busy|block]\n",
                              argv[0]);
                 return 2;
             }
@@ -134,8 +161,13 @@ int main(int argc, char** argv) {
         }
         const std::vector<std::int16_t> stream_of_token = config.stream_of_token;
         Receiver receiver(config);
-        std::printf("mtbt_receiver: listening on line%s %s%s; Version %s\n", config.line_a && config.line_b ? "s" : "",
-                    config.line_a ? "A" : "", config.line_b ? "B" : "", config.pipeline ? "B (two threads)" : "A");
+        std::printf("mtbt_receiver: listening on line%s %s%s; Version %s; %s", config.line_a && config.line_b ? "s" : "",
+                    config.line_a ? "A" : "", config.line_b ? "B" : "", config.pipeline ? "B (two threads)" : "A",
+                    to_string(config.read_call));
+        if (config.read_call == ReadCall::Recvmmsg) {
+            std::printf(" (batch %zu)", config.read_batch);
+        }
+        std::printf(", %s\n", to_string(config.wait));
         std::fflush(stdout);
         const ReceiverReport report = receiver.run();
 
@@ -152,6 +184,13 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(report.kernel_drops[1]));
         std::printf("  applied %zu messages in %.3f s; book holds %zu orders\n", report.applied(),
                     static_cast<double>(report.elapsed_ns) / 1e9, receiver.book().orders());
+        const ReadCounters& rd = report.reads;
+        std::printf("  reads: %zu system calls (%zu found nothing) for %zu datagrams; %zu waits (%zu timed out); "
+                    "CPU %.3f s (%.2f cores)\n",
+                    rd.calls, rd.empty, rd.datagrams, rd.waits, rd.timeouts,
+                    static_cast<double>(report.cpu_ns) / 1e9,
+                    report.elapsed_ns > 0 ? static_cast<double>(report.cpu_ns) / static_cast<double>(report.elapsed_ns)
+                                          : 0.0);
         for (std::size_t s = 1; s < report.streams.size(); ++s) {
             const StreamReport& r = report.streams[s];
             std::printf("  stream %zu: through seq %d (known %d); next %zu, held %zu (peak %zu), duplicates %zu, "
@@ -216,6 +255,17 @@ int main(int argc, char** argv) {
                     refused, failed, recovered, loaded, stale, skipped,
                     static_cast<unsigned long long>(report.kernel_drops[0] + report.kernel_drops[1]), us(50), us(99),
                     us(99.9), us(100), static_cast<double>(report.elapsed_ns) / 1e9);
+        const auto fc_us = [&](double p) {
+            return report.first_copy_ns.count() > 0 ? static_cast<double>(report.first_copy_ns.percentile(p)) / 1e3
+                                                    : 0.0;
+        };
+        std::printf("perf: version=%s read=%s batch=%zu wait=%s fc_p50_us=%.1f fc_p99_us=%.1f fc_p999_us=%.1f "
+                    "fc_max_us=%.1f calls=%zu empty=%zu datagrams=%zu waits=%zu timeouts=%zu cpu_s=%.3f ring_full=%zu "
+                    "rcvbuf=%d\n",
+                    config.pipeline ? "B" : "A", to_string(config.read_call),
+                    config.read_call == ReadCall::Recvmmsg ? config.read_batch : std::size_t{1}, to_string(config.wait),
+                    fc_us(50), fc_us(99), fc_us(99.9), fc_us(100), rd.calls, rd.empty, rd.datagrams, rd.waits,
+                    rd.timeouts, static_cast<double>(report.cpu_ns) / 1e9, report.ring_full, report.rcvbuf_granted);
         return ok ? 0 : 1;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "mtbt_receiver: %s\n", e.what());

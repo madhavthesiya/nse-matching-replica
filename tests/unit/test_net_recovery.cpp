@@ -386,7 +386,14 @@ TEST_CASE("recovery client: refusals and failures are counted, and nothing hangs
 
 TEST_CASE("receiver: messages lost on both lines are recovered over TCP", "[net][recovery][loopback]") {
     const FeedFile feed = test::random_feed(21, 3'000);
-    RecoveryServer server(feed, "127.0.0.1", 0); // the spec's limits
+    // The spec's limits, except the spacing: the server times a request when its loop gets to
+    // it, so a request handled late followed by one handled promptly can look closer together
+    // than the client sent them. The client spaces by 12 ms; at the spec's 10 ms, server
+    // jitter over 2 ms on a loaded machine made this test fail now and then. A client that
+    // did not space at all (two streams asking back to back) is still refused at 5 ms.
+    RecoveryLimits limits;
+    limits.min_request_gap = 5'000'000;
+    RecoveryServer server(feed, "127.0.0.1", 0, limits);
     server.start();
 
     ReceiverConfig rc;
