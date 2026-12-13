@@ -67,15 +67,17 @@ From `results/stage4-udp-run.txt` (281,825 messages, 100K msg/s, loopback):
 
 | scenario | requests | messages resent | median send→applied | outcome |
 |---|---|---|---|---|
-| both lines lose 1% | 29 | 218 | 5 µs | complete, every state equal |
-| both lines: 5% drop, bursts of 16, dup, reorder | 218 | 212,928 | 17 ms | complete, every state equal |
-| line A faulty, B clean | 26 | 147 | 57 µs | complete; the requests were for gaps that a laptop scheduling hiccup kept open past the 1 ms timeout before B's copy came |
+| both lines lose 1% | 29 | 218 | 4.5 µs | complete, every state equal |
+| both lines: 5% drop, bursts of 16, dup, reorder | 219 | 214,449 | 18 ms | complete, every state equal |
+| line A faulty, B clean | 29 | 176 | 60 µs | complete; the requests were for gaps that a laptop scheduling hiccup kept open past the 1 ms timeout before B's copy came |
+| line A silent, B clean | 1 | 25 | 205 µs | complete; the kernel dropped 25 packets of line B (receive buffer full), and one request fetched them |
+| full speed, no faults | 1 | 263 | 3.8 µs | complete; the kernel dropped 571 packets across both lines, and one request repaired the ones lost on both |
 
 The heavy-loss row is where tick recovery reaches its limit:
 
 - About 0.7% of messages were lost on both lines, so holes appeared at about 680 a second.
 - The 10 ms rule allows about 100 requests a second.
-- The spec's request is one contiguous range, so the only way to keep up is to ask for wide spans and take most of them as duplicates: 75% of the feed was sent twice.
-- The receiver fell behind: the median message waited 17 ms.
+- The spec's request is one contiguous range, so the only way to keep up is to ask for wide spans and take most of them as duplicates: 76% of the feed was sent twice.
+- The receiver fell behind: the median message waited 18 ms.
 
 This is the case snapshot recovery (PR 4.5) exists for: when a stream is far behind, load the book's picture and recover only what came after it.
