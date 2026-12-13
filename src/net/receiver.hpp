@@ -28,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nse::net {
@@ -48,6 +49,9 @@ struct ReceiverConfig {
     std::string send_times;                     // the sender's send-time table; empty: no latency
     std::uint16_t recovery_port = 0;            // the tick-recovery server; 0: no recovery
     RecoveryPolicy recovery;
+    // Ask for a snapshot instead of ticks when a stream is this many messages behind, or
+    // has applied nothing yet (a late join). 0: never ask for snapshots.
+    std::int32_t snapshot_behind = 0;
 };
 
 struct StreamReport {
@@ -61,6 +65,10 @@ struct StreamReport {
     bool gap_open = false;            // still open at the end: lost on both lines
     RecoveryCounters recovery;        // tick-recovery requests for this stream
     std::size_t recovered = 0;        // messages whose first copy came over TCP
+    std::size_t snapshots_loaded = 0;
+    std::size_t snapshots_stale = 0;  // not newer than what was already applied: ignored
+    std::size_t skipped = 0;          // messages a snapshot covered (never applied one by one)
+    std::vector<std::pair<std::int32_t, std::int32_t>> skipped_ranges; // [first, last] seqs
     std::vector<std::uint64_t> states; // states[seq - 1]: the stream's hash after message seq
 };
 
@@ -108,6 +116,8 @@ private:
     void update_gap(std::int16_t stream);
     void ask_for_gaps(std::int64_t now);
     bool poll_recovery(std::int64_t now);
+    void on_snapshot(std::int16_t stream, const mtbt::SnapshotHeader& header,
+                     const std::vector<mtbt::OrderMsg>& orders);
     void apply(std::int16_t stream, const mtbt::Packet& packet);
     void apply_held(std::int16_t stream, std::span<const std::byte> packet);
     bool all_done() const noexcept;

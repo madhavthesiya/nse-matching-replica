@@ -29,6 +29,8 @@ const char* to_string(Refusal refusal) noexcept {
         return "not sent yet";
     case Refusal::TooSoon:
         return "too soon after the last request";
+    case Refusal::NoSnapshot:
+        return "no snapshot yet";
     case Refusal::kCount:
         break;
     }
@@ -47,12 +49,15 @@ struct RecoveryServer::Client {
 };
 
 RecoveryServer::RecoveryServer(const FeedFile& feed, const std::string& interface, std::uint16_t port,
-                               RecoveryLimits limits)
+                               RecoveryLimits limits, mtbt::Nanos snapshot_interval)
     : feed_(feed), limits_(limits),
       index_(static_cast<std::size_t>(feed.streams()) + 1),
       published_(std::make_unique<std::atomic<std::int32_t>[]>(static_cast<std::size_t>(feed.streams()) + 1)) {
     for (std::size_t i = 0; i < feed.size(); ++i) {
         index_[static_cast<std::size_t>(feed.ref(i).stream)].push_back(static_cast<std::uint32_t>(i));
+    }
+    if (snapshot_interval > 0) {
+        snapshots_.emplace(feed, snapshot_interval);
     }
     listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (listen_fd_ < 0) {
@@ -154,11 +159,20 @@ void RecoveryServer::answer(Client& c, std::int64_t now) {
     const bool first = peer.last_request == 0;
     peer.last_request = now; // every request counts toward the spacing rule
 
+    const bool snapshot = decoded && r.type == mtbt::MsgType::SnapshotRequest && snapshots_.has_value();
+    const Snapshot* snap = nullptr;
     std::optional<Refusal> refusal;
-    if (!decoded || r.type != mtbt::MsgType::RecoveryRequest) {
+    if (!decoded || (r.type != mtbt::MsgType::RecoveryRequest && !snapshot)) {
         refusal = Refusal::BadRequest;
     } else if (r.stream_id < 1 || r.stream_id > feed_.streams()) {
         refusal = Refusal::BadStream;
+    } else if (snapshot) {
+        snap = snapshots_->latest(r.stream_id);
+        if (!first && since < limits_.min_request_gap) {
+            refusal = Refusal::TooSoon;
+        } else if (snap == nullptr) {
+            refusal = Refusal::NoSnapshot;
+        }
     } else if (r.start_seq < 1 || r.end_seq < r.start_seq) {
         refusal = Refusal::BadRange;
     } else if (static_cast<std::int64_t>(r.end_seq) - r.start_seq + 1 > limits_.max_messages) {
@@ -170,11 +184,13 @@ void RecoveryServer::answer(Client& c, std::int64_t now) {
     }
 
     const std::int16_t stream = decoded ? r.stream_id : 0;
-    const auto response = mtbt::encode_response(
-        stream, mtbt::ResponseMsg{mtbt::MsgType::RecoveryResponse, !refusal.has_value()});
+    const mtbt::MsgType kind = snapshot ? mtbt::MsgType::SnapshotResponse : mtbt::MsgType::RecoveryResponse;
+    const auto response = mtbt::encode_response(stream, mtbt::ResponseMsg{kind, !refusal.has_value()});
     c.out.assign(response.begin(), response.end());
     std::size_t messages = 0;
-    if (!refusal) {
+    if (!refusal && snapshot) {
+        c.out.insert(c.out.end(), snap->bytes.begin(), snap->bytes.end());
+    } else if (!refusal) {
         const std::vector<std::uint32_t>& packets = index_[static_cast<std::size_t>(r.stream_id)];
         for (std::int32_t seq = r.start_seq; seq <= r.end_seq; ++seq) {
             const std::span<const std::byte> p = feed_.packet(packets[static_cast<std::size_t>(seq - 1)]);
@@ -186,6 +202,8 @@ void RecoveryServer::answer(Client& c, std::int64_t now) {
     ++stats_.requests;
     if (refusal) {
         ++stats_.refusals[static_cast<int>(*refusal)];
+    } else if (snapshot) {
+        ++stats_.snapshots_served;
     } else {
         ++stats_.served;
         stats_.messages += messages;
@@ -223,6 +241,13 @@ bool RecoveryServer::serve(Client& c, std::int64_t now) {
 void RecoveryServer::run() {
     std::vector<pollfd> fds;
     while (!stop_.load(std::memory_order_relaxed)) {
+        if (snapshots_) { // follow the lines: never a snapshot of something not yet sent
+            for (std::int16_t s = 1; s <= feed_.streams(); ++s) {
+                snapshots_->advance(s, published_[static_cast<std::size_t>(s)].load(std::memory_order_acquire));
+            }
+            const std::lock_guard<std::mutex> lock(stats_mutex_);
+            stats_.snapshots_taken = snapshots_->taken();
+        }
         fds.clear();
         fds.push_back({listen_fd_, POLLIN, 0});
         for (const auto& c : clients_) {

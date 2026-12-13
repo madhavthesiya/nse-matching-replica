@@ -172,7 +172,8 @@ TEST_CASE("recovery server: refuses bad requests with 'E' and nothing after it",
         {"last before first", recovery(1, 5, 4), Refusal::BadRange},
         {"over the per-request limit", recovery(2, 1, 11), Refusal::TooMany},
         {"not sent on the lines yet", recovery(1, 20, 21), Refusal::NotSentYet},
-        {"a snapshot request", mtbt::Request{mtbt::MsgType::SnapshotRequest, 1, 0, 0}, Refusal::BadRequest},
+        {"a snapshot request (no snapshot service)", mtbt::Request{mtbt::MsgType::SnapshotRequest, 1, 0, 0},
+         Refusal::BadRequest},
     };
     for (const Case& c : cases) {
         INFO(c.what);
@@ -281,12 +282,15 @@ std::vector<std::int32_t> drive(RecoveryClient& client, std::int16_t s) {
     std::vector<std::int32_t> seqs;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (client.in_flight(s) && std::chrono::steady_clock::now() < deadline) {
-        client.poll(now_ns(), [&](std::int16_t stream, std::span<const std::byte> packet) {
-            mtbt::Packet p;
-            REQUIRE(mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok);
-            CHECK(stream == s);
-            seqs.push_back(p.header.seq);
-        });
+        client.poll(
+            now_ns(),
+            [&](std::int16_t stream, std::span<const std::byte> packet) {
+                mtbt::Packet p;
+                REQUIRE(mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok);
+                CHECK(stream == s);
+                seqs.push_back(p.header.seq);
+            },
+            [](std::int16_t, const mtbt::SnapshotHeader&, const std::vector<mtbt::OrderMsg>&) {});
     }
     return seqs;
 }

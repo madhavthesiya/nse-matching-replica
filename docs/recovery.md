@@ -63,21 +63,95 @@ Every rule below has its own test in `tests/unit/test_net_recovery.cpp` (tag `[r
 
 ## Results
 
-From `results/stage4-udp-run.txt` (281,825 messages, 100K msg/s, loopback):
+From `results/stage4-udp-run.txt` (281,825 messages, 100K msg/s, loopback, a shared laptop:
+counts and latencies move from run to run with the machine's load):
 
 | scenario | requests | messages resent | median send→applied | outcome |
 |---|---|---|---|---|
-| both lines lose 1% | 29 | 218 | 4.5 µs | complete, every state equal |
-| both lines: 5% drop, bursts of 16, dup, reorder | 219 | 214,449 | 18 ms | complete, every state equal |
-| line A faulty, B clean | 29 | 176 | 60 µs | complete; the requests were for gaps that a laptop scheduling hiccup kept open past the 1 ms timeout before B's copy came |
-| line A silent, B clean | 1 | 25 | 205 µs | complete; the kernel dropped 25 packets of line B (receive buffer full), and one request fetched them |
-| full speed, no faults | 1 | 263 | 3.8 µs | complete; the kernel dropped 571 packets across both lines, and one request repaired the ones lost on both |
+| both lines lose 1% | 32 | 468 | 8.1 µs | complete, every state equal |
+| both lines: 5% drop, bursts of 16, dup, reorder | 241 | 208,994 | 21 ms | complete, every state equal |
+| line A faulty, B clean | 19 | 327 | 84 µs | complete; the requests were for gaps that a laptop scheduling hiccup kept open past the 1 ms timeout before B's copy came |
+| line A silent, B clean | 3 | 393 | 211 µs | complete; the kernel dropped 393 packets of line B (receive buffer full), and recovery fetched them |
+| full speed, no faults | 1 | 51 | 7.2 µs | complete; the kernel dropped 167 packets across both lines, and one request repaired the ones lost on both |
 
 The heavy-loss row is where tick recovery reaches its limit:
 
 - About 0.7% of messages were lost on both lines, so holes appeared at about 680 a second.
 - The 10 ms rule allows about 100 requests a second.
-- The spec's request is one contiguous range, so the only way to keep up is to ask for wide spans and take most of them as duplicates: 76% of the feed was sent twice.
-- The receiver fell behind: the median message waited 18 ms.
+- The spec's request is one contiguous range, so the only way to keep up is to ask for wide spans and take most of them as duplicates: 74% of the feed was sent twice.
+- The receiver fell behind: the median message waited 21 ms, and p99 was 2.4 s.
 
-This is the case snapshot recovery (PR 4.5) exists for: when a stream is far behind, load the book's picture and recover only what came after it.
+This is the case snapshot recovery exists for: when a stream is far behind, load the book's picture and recover only what came after it.
+
+## Snapshot recovery
+
+A snapshot is a stream's whole book at one sequence number: every live order on every
+instrument of the stream. The receiver asks for it with `O` (the request format, with both
+sequence numbers 0). The answer is a `B` response, then the snapshot: a 16-byte header
+(`last_seq`, record count) and one 30-byte record per order ([nse-format.md](nse-format.md)).
+NSE runs a separate snapshot server; here the tick-recovery server answers both, so one
+port and one set of connection limits cover both.
+
+The server keeps the snapshots in `src/net/snapshot_store.hpp`. The store follows only what
+the lines have carried, so a snapshot never shows the future. On each stream it refreshes
+at every `--snapshot-interval-ms` of **exchange time** (default 30,000 ms: NSE refreshes every
+30 seconds). It takes the
+snapshot just before the first message past each boundary, so a snapshot is the book at
+the end of an interval. Using exchange time keeps the snapshots the same however fast the
+feed is replayed.
+
+Loading one on the receiver (`Receiver::on_snapshot`):
+
+1. If `last_seq` is older than what the lines already delivered, ignore it (counted as
+   stale).
+2. Otherwise, clear the stream's orders from the book and load the snapshot's.
+3. Mark the sequence numbers it covered as skipped, move the sequencer to `last_seq + 1`,
+   and apply any held packets after it.
+4. The gap left between the snapshot and the line is a normal tick-recovery gap.
+
+The verifier checks the state at `last_seq` against the reference. Messages the snapshot
+covered count as skipped, not missing: they were never applied one by one, by design.
+
+### Policy
+
+| rule | value | why | test (`[snapshot]`) |
+|---|---|---|---|
+| refresh | each `interval` of exchange time, the book just before the first message past it | same snapshots at any replay speed | each snapshot is exactly the book at its last sequence number |
+| no snapshot yet | `B` with status `E` | the stream has not reached its first boundary | `O` gets `B` and the latest snapshot; before one exists, `E` |
+| when to ask | a stream that joined late (nothing applied yet), or a gap `≥ --snapshot-behind` messages | below that, replaying ticks is cheaper than a whole book | late joiner; a stream that falls far behind (each test isolates one rule) |
+| refused or failed | no snapshot for `snapshot_backoff` = 1 s; tick recovery goes on meanwhile | early in the day there is nothing to load yet | after a refusal, waits before asking again |
+| stale | a snapshot not newer than what is already applied is ignored | the lines may overtake the answer | a snapshot older than what the lines delivered is ignored (~200 per run) |
+| spacing, in flight | the same as tick requests | the server's limits are per address | (shared with tick recovery) |
+
+### The sample is 12 seconds long, in exchange time
+
+The first real-feed run with snapshots passed both snapshot scenarios, and neither had
+loaded a single snapshot. The sample's feed spans only **12 s of exchange time**: the
+pre-open book is stamped 09:15:00.000 (the first ~100K messages share that one
+timestamp), then 12 s of continuous trading follow. At NSE's 30 s cadence no snapshot ever
+existed, every `O` was answered `E`, and tick recovery quietly did all the work.
+
+Two changes came out of it:
+
+- `feed_run.sh` takes snapshots every 1 s of exchange time (48 over the run); the
+  default stays at the spec's 30 s.
+- The late-join scenario passes only if snapshots were actually loaded. A scenario named
+  after a mechanism must prove the mechanism ran.
+
+### Snapshot results
+
+From the same run:
+
+| scenario | requests | messages resent | skipped by snapshots | median / p99 send→applied | outcome |
+|---|---|---|---|---|---|
+| heavy loss, ticks only (scenario 6) | 241 | 208,994 | 0 | 21 ms / 2.4 s | complete, every state equal |
+| heavy loss, snapshot at 2,000 behind (scenario 9) | 222 | 146,701 | 69,362 (5 snapshots) | 13 ms / 0.22 s | complete; every state after each snapshot equal |
+| late join, 2 s after the sender (scenario 8) | 13 | 55,175 | 162,393 (7 snapshots) | 22 ms / 2.2 s | complete; final books exact |
+
+- Same faults and seeds in 6 and 9: snapshots cut the messages resent by 30% and p99 by
+  about 10×. That is one run each on a shared laptop, so read it as a direction, not a
+  measurement; PR 4.6 sweeps loss rates over several seeds.
+- The late joiner skipped 58% of the feed. It still needed 55K resent messages, because it
+  joined in the middle of a burst: the kernel dropped ~4,900 packets while it was loading
+  snapshots, and some came after the latest snapshot. In a trial run with fewer drops it
+  needed 1,364.

@@ -27,7 +27,8 @@ inline std::vector<std::int16_t> stream_of_token() {
 }
 
 // A random but well-formed feed: new orders, modifies, cancels and trades on 8 tokens.
-inline FeedFile random_feed(std::uint64_t seed, int messages) {
+// unused_token (if not 0) gets no messages: its new orders go to the next token.
+inline FeedFile random_feed(std::uint64_t seed, int messages, std::int32_t unused_token = 0) {
     testkit::Rng rng(seed);
     const std::vector<std::int16_t> streams = stream_of_token();
     std::vector<std::int32_t> seq(kStreams + 1, 0);
@@ -45,6 +46,9 @@ inline FeedFile random_feed(std::uint64_t seed, int messages) {
                 o.type = mtbt::MsgType::NewOrder;
                 o.order_id = next_id++;
                 o.token = static_cast<std::int32_t>(1 + rng.below(kTokens));
+                if (o.token == unused_token) {
+                    o.token = o.token % kTokens + 1;
+                }
                 live.emplace_back(o.order_id, o.token);
             } else { // modify or cancel a live order
                 const std::size_t k = rng.below(live.size());

@@ -18,6 +18,16 @@
 #     recovery                       reordering on BOTH lines
 #   7 full speed, recovery           reported only: on a busy laptop with the default
 #                                    receive buffer, the kernel may drop packets
+#   8 late join, snapshots           must complete AND load snapshots: the receiver starts
+#                                    2 s after the sender, loads snapshots, recovers the
+#                                    ticks since them, and checks every state after that
+#   9 as 6, with snapshots           must complete: a stream that falls 2000 messages
+#                                    behind asks for a snapshot instead of every tick
+# Snapshots are taken every 1 s of exchange time, not NSE's 30 s: the sample's feed spans
+# only 12 s of exchange time (the pre-open book is stamped 09:15:00, then 12 s of trading),
+# so at 30 s there would never be a snapshot. Before the first 1 s boundary (the first
+# ~100K messages share one timestamp) a snapshot request is refused and tick recovery
+# does the work.
 # The machine info (with git_dirty) is taken before anything is written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -41,7 +51,8 @@ tx=./build/release/apps/mtbt_sender
 failed=0
 port=${RECOVERY_PORT:-33000}
 rec_rx=(--recovery-port "$port")
-rec_tx=(--recovery-port "$port" --serve-ms 1500)
+rec_tx=(--recovery-port "$port" --serve-ms 1500 --snapshot-interval-ms 1000)
+late_s=0 # when not 0, the sender starts first and the receiver joins this many seconds later
 
 # run NAME EXPECT RECEIVER_ARGS -- SENDER_ARGS; EXPECT is pass, stuck or report.
 run() {
@@ -51,15 +62,24 @@ run() {
   while [[ $1 != -- ]]; do rx_args+=("$1"); shift; done
   shift
   tx_args=("$@")
-  local out="$tmp/rx.txt"
-  "$rx" --master "$master" --verify "$feed" "${rx_args[@]}" >"$out" 2>&1 &
-  local pid=$!
-  for _ in $(seq 100); do grep -q listening "$out" && break; sleep 0.05; done
+  local out="$tmp/rx.txt" status=0
   echo "### $name"
   echo "\$ mtbt_sender ${tx_args[*]}"
-  "$tx" --feed "$feed" "${tx_args[@]}"
-  local status=0
-  wait "$pid" || status=$?
+  if [[ $late_s == 0 ]]; then
+    "$rx" --master "$master" --verify "$feed" "${rx_args[@]}" >"$out" 2>&1 &
+    local pid=$!
+    for _ in $(seq 100); do grep -q listening "$out" && break; sleep 0.05; done
+    "$tx" --feed "$feed" "${tx_args[@]}"
+    wait "$pid" || status=$?
+  else
+    "$tx" --feed "$feed" "${tx_args[@]}" >"$tmp/tx.txt" 2>&1 &
+    local pid=$!
+    sleep "$late_s"
+    echo "(receiver started $late_s s after the sender)"
+    "$rx" --master "$master" --verify "$feed" "${rx_args[@]}" >"$out" 2>&1 || status=$?
+    wait "$pid"
+    cat "$tmp/tx.txt"
+  fi
   echo "\$ mtbt_receiver --verify feed.mtbt ${rx_args[*]}"
   cat "$out"
   local verdict
@@ -67,6 +87,8 @@ run() {
     pass) [[ $status == 0 ]] && verdict=PASS || verdict=FAIL ;;
     stuck) [[ $status != 0 ]] && grep -q "STUCK" "$out" && grep -q " 0 mismatched" "$out" &&
              verdict="PASS (stuck as expected, nothing applied wrongly)" || verdict=FAIL ;;
+    snapshots) [[ $status == 0 ]] && grep -Eq "missing, [1-9][0-9]* skipped by snapshots" "$out" &&
+                 verdict="PASS (snapshots loaded)" || verdict=FAIL ;;
     report) verdict="REPORTED (exit $status; not a pass/fail check)" ;;
   esac
   [[ $verdict == FAIL ]] && failed=1
@@ -97,6 +119,13 @@ run() {
     --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 \
     --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 "${rec_tx[@]}"
   run "7 lossless, full speed, tick recovery" report "${rec_rx[@]}" -- --pace max "${rec_tx[@]}"
+  late_s=2
+  run "8 late join (2 s after the sender), snapshots" snapshots "${rec_rx[@]}" --snapshot-behind 2000 -- \
+    --pace rate:100000 "${rec_tx[@]}"
+  late_s=0
+  run "9 as 6, with snapshots when 2000 messages behind" pass "${rec_rx[@]}" --snapshot-behind 2000 -- \
+    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 \
+    --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 "${rec_tx[@]}"
   if [[ $failed == 0 ]]; then echo "ALL SCENARIOS PASS"; else echo "SOME SCENARIOS FAILED"; fi
 } >"$tmp/stage4-udp-run.txt"
 cp "$tmp/stage4-udp-run.txt" results/

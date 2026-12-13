@@ -7,6 +7,8 @@
 // With --verify, it stops as soon as every stream is complete, then checks the book after
 // every message against the feed file (src/net/verify.hpp). Exit status 0 only if the run is
 // complete (and, with --verify, every check passes).
+// With --snapshot-behind N (and --recovery-port), a stream that joined late or fell N
+// messages behind loads a snapshot instead of asking for every tick.
 
 #include "mtbt/master.hpp"
 #include "net/feed_file.hpp"
@@ -95,12 +97,14 @@ int main(int argc, char** argv) {
                 config.recovery_port = static_cast<std::uint16_t>(std::stoi(argv[++i]));
             } else if (arg == "--gap-timeout-us" && more) {
                 config.recovery.gap_timeout = std::stoll(argv[++i]) * 1'000;
+            } else if (arg == "--snapshot-behind" && more) {
+                config.snapshot_behind = static_cast<std::int32_t>(std::stol(argv[++i]));
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--master CSV] [--verify FEED] [--lines ab|a|b] [--rcvbuf BYTES]\n"
                              "          [--ring N] [--idle-ms MS] [--start-timeout-s S]\n"
                              "          [--send-times PATH | --no-send-times] [--interface ADDR]\n"
-                             "          [--recovery-port PORT [--gap-timeout-us US]]\n",
+                             "          [--recovery-port PORT [--gap-timeout-us US] [--snapshot-behind N]]\n",
                              argv[0]);
                 return 2;
             }
@@ -144,6 +148,14 @@ int main(int argc, char** argv) {
                             r.recovery.requests, r.recovery.refused, r.recovery.failed, r.recovery.packets,
                             r.recovered);
             }
+            if (r.snapshots_loaded + r.snapshots_stale > 0) {
+                std::printf("    snapshots: %zu loaded (%zu stale, ignored), %zu messages skipped:",
+                            r.snapshots_loaded, r.snapshots_stale, r.skipped);
+                for (const auto& [first, last] : r.skipped_ranges) {
+                    std::printf(" %d-%d", first, last);
+                }
+                std::printf("\n");
+            }
         }
         const feed::BookCounters& b = report.book;
         std::printf("  book: modify-as-new %zu, cancel-unknown %zu, trade side unknown %zu, zero %zu, bad token %zu\n",
@@ -154,10 +166,10 @@ int main(int argc, char** argv) {
         std::printf("  complete: %s\n", report.complete ? "yes" : "NO");
         if (feed) {
             const VerifyResult v = verify_run(*feed, stream_of_token, report, receiver.book());
-            std::printf("  verify: %zu states checked, %zu mismatched, %zu missing; %zu instruments, %zu differ; "
-                        "orders %zu vs %zu\n",
-                        v.states_checked, v.state_mismatches, v.states_missing, v.tokens_checked, v.token_mismatches,
-                        v.receiver_orders, v.reference_orders);
+            std::printf("  verify: %zu states checked, %zu mismatched, %zu missing, %zu skipped by snapshots; "
+                        "%zu instruments, %zu differ; orders %zu vs %zu\n",
+                        v.states_checked, v.state_mismatches, v.states_missing, v.states_skipped, v.tokens_checked,
+                        v.token_mismatches, v.receiver_orders, v.reference_orders);
             if (!v.ok()) {
                 std::printf("  first difference: stream %d seq %d\n", v.first_bad_stream, v.first_bad_seq);
             }

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp
        src/net/sequencer.cpp src/net/sequencer.hpp src/net/faults.cpp src/net/pacer.cpp src/net/feed_file.cpp
        src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp src/net/recovery_server.cpp
-       src/net/recovery_client.cpp"
+       src/net/recovery_client.cpp src/net/snapshot_store.cpp"
 C=src/mtbt/codec.cpp
 H=src/mtbt/codec.hpp
 M=src/mtbt/master.cpp
@@ -27,6 +27,7 @@ RX=src/net/receiver.cpp
 VF=src/net/verify.cpp
 RS=src/net/recovery_server.cpp
 RC=src/net/recovery_client.cpp
+SS=src/net/snapshot_store.cpp
 TESTS="[mtbt],[feed],[net]"
 
 if ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
@@ -187,11 +188,26 @@ run "server: future messages served"      $RS '} else if (r.end_seq > published_
 run "server: spacing not enforced"        $RS '} else if (!first && since < limits_.min_request_gap) {' '} else if (!first && since < 0) {'
 run "server: no request deadline"         $RS '} else if (now - c.connected_at >= limits_.request_deadline) {' '} else if (now < c.connected_at - 1) {'
 run "server: one connection too many"     $RS 'if (p.connections >= limits_.max_connections ||' 'if (p.connections > limits_.max_connections ||'
-run "server: always says S"               $RS 'mtbt::ResponseMsg{mtbt::MsgType::RecoveryResponse, !refusal.has_value()}' 'mtbt::ResponseMsg{mtbt::MsgType::RecoveryResponse, true}'
+run "server: always says S"               $RS 'mtbt::ResponseMsg{kind, !refusal.has_value()}' 'mtbt::ResponseMsg{kind, true}'
 run "server: last message not sent"       $RS 'for (std::int32_t seq = r.start_seq; seq <= r.end_seq; ++seq) {' 'for (std::int32_t seq = r.start_seq; seq < r.end_seq; ++seq) {'
 run "client: cap one too big"             $RC 'policy_.max_messages - 1;' 'policy_.max_messages;'
 run "client: spacing ignored"             $RC '(!requested_before_ || now - last_request_ >= policy_.min_request_gap)' '(!requested_before_ || now >= 0)'
 run "client: E taken as S"                $RC '    if (!r->success) {' '    if (false) {'
 run "client: no response timeout"         $RC 'if (now - slot.started >= policy_.response_timeout) {' 'if (now < slot.started - 1) {'
 run "receiver: recovered packets dropped" $RX 'on_data(stream, p, packet, send_times_ ? now_ns() : 0, true);' '(void)p;'
+# Snapshots.
+run "store: header one message ahead"     $SS 'mtbt::encode_snapshot(stream, applied_[s], orders)' 'mtbt::encode_snapshot(stream, applied_[s] + 1, orders)'
+run "store: tokens with no messages unmapped" $SS 'stream_of.resize(static_cast<std::size_t>(token) + 1, 1);' 'stream_of.resize(static_cast<std::size_t>(token) + 1, 0);'
+run "store: first boundary not rounded"   $SS '        if (next_boundary_[s] == 0) {
+            next_boundary_[s] = (t / interval_ + 1) * interval_;' '        if (next_boundary_[s] == 0) {
+            next_boundary_[s] = t;'
+run "server: snapshot answered with S"    $RS 'const mtbt::MsgType kind = snapshot ? mtbt::MsgType::SnapshotResponse : mtbt::MsgType::RecoveryResponse;' 'const mtbt::MsgType kind = mtbt::MsgType::RecoveryResponse;'
+run "client: B not accepted"              $RC 'const mtbt::MsgType want = slot.snapshot ? mtbt::MsgType::SnapshotResponse : mtbt::MsgType::RecoveryResponse;' 'const mtbt::MsgType want = mtbt::MsgType::RecoveryResponse;'
+run "client: no backoff after refusal"    $RC 'slot.snapshot_backoff_until = slot.started + policy_.snapshot_backoff;' 'slot.snapshot_backoff_until = 0;'
+run "receiver: late join not noticed"     $RX 'const bool late_join = seq.expected() == 1;' 'const bool late_join = false;'
+run "receiver: never too far behind"      $RX '(late_join || behind >= config_.snapshot_behind)' '(late_join || behind < 0)'
+run "receiver: stale snapshot loaded"     $RX 'if (header.last_seq < seq.expected()) {' 'if (header.last_seq < 0) {'
+run "receiver: skipped range one short"   $RX 'r.skipped_ranges.emplace_back(first, header.last_seq - 1);' 'r.skipped_ranges.emplace_back(first, header.last_seq - 2);'
+run "verify: skipped not counted"         $VF '            ++v.states_skipped;
+            continue;' '            continue;'
 echo "caught $caught of $total"

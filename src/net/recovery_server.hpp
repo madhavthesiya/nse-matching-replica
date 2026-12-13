@@ -15,16 +15,24 @@
 // for messages not yet sent on the multicast lines is refused with 'E': the server only
 // resends what the exchange has already published.
 //
+// The same server also answers snapshot requests ('O', both sequence fields 0) when given a
+// snapshot interval: response 'B', then the stream's latest snapshot (net/snapshot_store.hpp).
+// NSE runs the snapshot server separately; one service is enough here.
+//
 // The server runs on its own thread with poll(), serving many clients at once; output that
-// the socket cannot take yet is kept and sent when it can.
+// the socket cannot take yet is kept and sent when it can. Snapshots are refreshed by the
+// same thread, so they need no lock.
 
+#include "mtbt/messages.hpp"
 #include "net/feed_file.hpp"
+#include "net/snapshot_store.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -48,6 +56,7 @@ enum class Refusal : std::uint8_t {
     TooMany,       // more than max_messages
     NotSentYet,    // asks for messages the lines have not carried yet
     TooSoon,       // under min_request_gap after this address's previous request
+    NoSnapshot,    // a snapshot request before the first snapshot of that stream
     kCount
 };
 
@@ -60,14 +69,17 @@ struct RecoveryServerStats {
     std::size_t requests = 0;
     std::size_t served = 0;             // requests answered 'S'
     std::size_t messages = 0;           // messages resent
+    std::size_t snapshots_served = 0;
+    std::size_t snapshots_taken = 0;
     std::size_t refusals[static_cast<int>(Refusal::kCount)] = {};
 };
 
 class RecoveryServer {
 public:
-    // Listens on interface:port (port 0: any free port; see port()).
+    // Listens on interface:port (port 0: any free port; see port()). snapshot_interval: the
+    // snapshot refresh interval in exchange time (ns); 0: no snapshot service.
     RecoveryServer(const FeedFile& feed, const std::string& interface, std::uint16_t port,
-                   RecoveryLimits limits = {});
+                   RecoveryLimits limits = {}, mtbt::Nanos snapshot_interval = 0);
     ~RecoveryServer(); // stops the thread
     RecoveryServer(const RecoveryServer&) = delete;
     RecoveryServer& operator=(const RecoveryServer&) = delete;
@@ -105,6 +117,7 @@ private:
     };
     std::vector<std::unique_ptr<Client>> clients_;
     std::unordered_map<std::uint32_t, Peer> peers_;
+    std::optional<SnapshotStore> snapshots_;
     std::atomic<bool> stop_{false};
     std::thread thread_;
     mutable std::mutex stats_mutex_;

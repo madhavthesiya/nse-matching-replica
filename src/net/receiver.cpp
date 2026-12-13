@@ -170,8 +170,15 @@ void Receiver::ask_for_gaps(std::int64_t now) {
     for (std::size_t s = 1; s < sequencers_.size(); ++s) {
         const auto stream = static_cast<std::int16_t>(s);
         const StreamSequencer& seq = sequencers_[s];
-        if (seq.has_gap() && now - gap_opened_at_[s] >= recovery_->policy().gap_timeout &&
-            recovery_->may_request(stream, now)) {
+        if (!seq.has_gap() || recovery_->in_flight(stream) || now - gap_opened_at_[s] < recovery_->policy().gap_timeout) {
+            continue;
+        }
+        const std::int64_t behind = static_cast<std::int64_t>(seq.highest_known()) - seq.expected() + 1;
+        const bool late_join = seq.expected() == 1;
+        if (config_.snapshot_behind > 0 && (late_join || behind >= config_.snapshot_behind) &&
+            recovery_->may_snapshot(stream, now)) {
+            recovery_->request_snapshot(stream, now);
+        } else if (recovery_->may_request(stream, now)) {
             // One request spans every hole up to the last one known, held packets included
             // (they come back as duplicates): under the 10 ms rule, requests are the scarce
             // resource, not bytes.
@@ -183,15 +190,52 @@ void Receiver::ask_for_gaps(std::int64_t now) {
     }
 }
 
+void Receiver::on_snapshot(std::int16_t stream, const mtbt::SnapshotHeader& header,
+                           const std::vector<mtbt::OrderMsg>& orders) {
+    const auto s = static_cast<std::size_t>(stream);
+    StreamSequencer& seq = sequencers_[s];
+    StreamReport& r = report_.streams[s];
+    if (header.last_seq < seq.expected()) {
+        ++r.snapshots_stale; // the lines got us at least this far meanwhile
+        return;
+    }
+    book_.clear_stream(stream);
+    for (const mtbt::OrderMsg& o : orders) {
+        book_.apply(o);
+    }
+    const std::int32_t first = seq.expected();
+    if (header.last_seq > first) {
+        r.skipped_ranges.emplace_back(first, header.last_seq - 1);
+        r.skipped += static_cast<std::size_t>(header.last_seq - first);
+    }
+    if (config_.record_states) { // the state at last_seq is the snapshot's, and is checked
+        r.states.resize(static_cast<std::size_t>(header.last_seq) - 1, 0);
+        r.states.push_back(book_.stream_hash(stream));
+    }
+    r.applied_through = header.last_seq;
+    ++r.snapshots_loaded;
+    seq.skip_to(header.last_seq);
+    std::span<const std::byte> held;
+    while (seq.drain(held)) {
+        apply_held(stream, held);
+    }
+    update_gap(stream);
+}
+
 bool Receiver::poll_recovery(std::int64_t now) {
     ask_for_gaps(now);
-    return recovery_->poll(now, [this](std::int16_t stream, std::span<const std::byte> packet) {
-        mtbt::Packet p;
-        if (mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok) {
-            on_data(stream, p, packet, send_times_ ? now_ns() : 0, true);
-            update_gap(stream);
-        }
-    });
+    return recovery_->poll(
+        now,
+        [this](std::int16_t stream, std::span<const std::byte> packet) {
+            mtbt::Packet p;
+            if (mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok) {
+                on_data(stream, p, packet, send_times_ ? now_ns() : 0, true);
+                update_gap(stream);
+            }
+        },
+        [this](std::int16_t stream, const mtbt::SnapshotHeader& header, const std::vector<mtbt::OrderMsg>& orders) {
+            on_snapshot(stream, header, orders);
+        });
 }
 
 ReceiverReport Receiver::run() {

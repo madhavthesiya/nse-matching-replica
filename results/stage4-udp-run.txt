@@ -1,13 +1,13 @@
 # Stage 4 UDP run: scripts/feed_run.sh (derived counts only; no raw NSE records)
 # Build: release preset. Feed: mtbt_encode output on NSE's 10 Apr 2024 CM sample.
-# Commit: 9f815ca4015a
+# Commit: 4b0c330f5e1d
 # Loopback multicast on a shared laptop (WSL2). Latencies here are NOT a quiet-machine
 # measurement: they include scheduler noise. PR 4.8 does the controlled runs.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-13T04:58:46Z",
-  "git_sha": "9f815ca4015a",
+  "timestamp_utc": "2026-12-13T06:18:46Z",
+  "git_sha": "4b0c330f5e1d",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
@@ -16,102 +16,105 @@
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
   "wsl": true,
-  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
   "cmake": "cmake version 3.28.3"
 }
 net.core.rmem_max = 212992
 
 ### 1 lossless, 100k msgs/s
-$ mtbt_sender --pace rate:100000 --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace rate:100000 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
   line A: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
   line B: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 6416.0 us behind schedule, mean 77.41 us
-  recovery: 0 connections (0 refused, 0 closed for no request), 0 requests, 0 served, 0 messages resent
+  sent in 2.819 s (99967 packets/s per line); latest send 2963.7 us behind schedule, mean 167.69 us
+  recovery: 1 connections (0 refused, 0 closed for no request), 1 requests, 1 served, 29 messages resent
+  snapshots: 48 taken, 0 served
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 281830, line B 281809; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 0, line B 0
-  applied 281825 messages in 2.818 s; book holds 161477 orders
-  stream 1: through seq 14119 (known 14119); next 14119, held 0 (peak 0), duplicates 14116, too far 0; heartbeats 8; gaps 0 (longest 0.0 us)
+  datagrams: line A 281792, line B 281747; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 38, line B 57
+  applied 281825 messages in 2.819 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 14119, held 0 (peak 0), duplicates 14113, too far 0; heartbeats 8; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
-  stream 2: through seq 73444 (known 73444); next 73444, held 0 (peak 0), duplicates 73435, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
+  stream 2: through seq 73444 (known 73444); next 73444, held 0 (peak 0), duplicates 73433, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 122495, held 0 (peak 0), duplicates 122486, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
-    recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 71767, held 0 (peak 0), duplicates 71767, too far 0; heartbeats 2; gaps 0 (longest 0.0 us)
+  stream 3: through seq 122495 (known 122495); next 122354, held 141 (peak 141), duplicates 122437, too far 0; heartbeats 0; gaps 1 (longest 4631.6 us)
+    recovery: 1 requests (0 refused, 0 failed), 29 packets, 29 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 71767, held 0 (peak 0), duplicates 71750, too far 0; heartbeats 2; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 3.3  p90 5.2  p99 85.0  p99.9 3801.1  max 6390.6 us
-  send -> applied to the book  n 281825  p50 3.6  p90 5.5  p99 87.0  p99.9 3801.1  max 6391.0 us
+  send -> first copy received  n 281825  p50 4.7  p90 6.7  p99 126.0  p99.9 7798.8  max 11287.0 us
+  send -> applied to the book  n 281825  p50 5.1  p90 7.2  p99 133.1  p99.9 7798.8  max 11287.9 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: PASS
 
 ### 2 line A faulty (5% drop, bursts of 16, 2% dup, 2% reorder), line B clean
-$ mtbt_sender --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
   line A: sent 264333, dropped 13569, burst-dropped 9184, duplicated 5261, reordered 5085, send errors 0, heartbeats 25
   line B: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 8346.8 us behind schedule, mean 177.88 us
-  recovery: 29 connections (0 refused, 0 closed for no request), 29 requests, 29 served, 176 messages resent
+  sent in 3.072 s (91750 packets/s per line); latest send 253282.5 us behind schedule, mean 81505.84 us
+  recovery: 19 connections (0 refused, 0 closed for no request), 19 requests, 19 served, 327 messages resent
+  snapshots: 48 taken, 0 served
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 264338, line B 281830; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 0, line B 0
-  applied 281825 messages in 2.818 s; book holds 161477 orders
-  stream 1: through seq 14119 (known 14119); next 8213, held 5906 (peak 49), duplicates 13284, too far 0; heartbeats 8; gaps 454 (longest 1673.7 us)
-    recovery: 3 requests (0 refused, 0 failed), 57 packets, 0 messages first received this way
-  stream 2: through seq 73444 (known 73444); next 36636, held 36808 (peak 165), duplicates 68698, too far 0; heartbeats 0; gaps 2409 (longest 1508.9 us)
-    recovery: 5 requests (0 refused, 0 failed), 23 packets, 0 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 57530, held 64965 (peak 91), duplicates 114996, too far 0; heartbeats 0; gaps 3751 (longest 8775.4 us)
-    recovery: 14 requests (0 refused, 0 failed), 54 packets, 0 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 36550, held 35217 (peak 214), duplicates 67531, too far 0; heartbeats 2; gaps 2264 (longest 9445.6 us)
-    recovery: 7 requests (0 refused, 0 failed), 42 packets, 0 messages first received this way
+  datagrams: line A 264184, line B 281710; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 154, line B 120
+  applied 281825 messages in 3.071 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 8169, held 5950 (peak 52), duplicates 13227, too far 0; heartbeats 8; gaps 454 (longest 874.9 us)
+    recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
+  stream 2: through seq 73444 (known 73444); next 36928, held 36516 (peak 263), duplicates 68677, too far 0; heartbeats 0; gaps 2372 (longest 1803.2 us)
+    recovery: 2 requests (0 refused, 0 failed), 2 packets, 0 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 58808, held 63687 (peak 294), duplicates 114986, too far 0; heartbeats 0; gaps 3710 (longest 12882.9 us)
+    recovery: 12 requests (0 refused, 0 failed), 318 packets, 66 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 36538, held 35229 (peak 344), duplicates 67496, too far 0; heartbeats 2; gaps 2250 (longest 14318.4 us)
+    recovery: 5 requests (0 refused, 0 failed), 7 packets, 0 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 3.7  p90 53.8  p99 274.4  p99.9 6291.5  max 9257.1 us
-  send -> applied to the book  n 281825  p50 59.9  p90 206.8  p99 352.3  p99.9 6553.6  max 9257.6 us
+  send -> first copy received  n 281825  p50 6.3  p90 102.4  p99 573.4  p99.9 10879.0  max 14320.2 us
+  send -> applied to the book  n 281825  p50 84.0  p90 237.6  p99 778.2  p99.9 11010.0  max 14321.1 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: PASS
 
 ### 3 line A silent, line B clean
-$ mtbt_sender --pace rate:100000 --faults-a drop=1 --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace rate:100000 --faults-a drop=1 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
   line A: sent 0, dropped 281825, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
   line B: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 4543.0 us behind schedule, mean 22.78 us
-  recovery: 1 connections (0 refused, 0 closed for no request), 1 requests, 1 served, 25 messages resent
+  sent in 2.818 s (99993 packets/s per line); latest send 24325.9 us behind schedule, mean 492.97 us
+  recovery: 3 connections (0 refused, 0 closed for no request), 3 requests, 3 served, 393 messages resent
+  snapshots: 48 taken, 0 served
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 5, line B 281805; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 0, line B 25
+  datagrams: line A 5, line B 281437; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 0, line B 393
   applied 281825 messages in 2.818 s; book holds 161477 orders
   stream 1: through seq 14119 (known 14119); next 14119, held 0 (peak 0), duplicates 0, too far 0; heartbeats 8; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
   stream 2: through seq 73444 (known 73444); next 73444, held 0 (peak 0), duplicates 0, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 122390, held 105 (peak 105), duplicates 0, too far 0; heartbeats 0; gaps 1 (longest 2772.1 us)
-    recovery: 1 requests (0 refused, 0 failed), 25 packets, 25 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 71767, held 0 (peak 0), duplicates 0, too far 0; heartbeats 2; gaps 0 (longest 0.0 us)
-    recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 122208, held 287 (peak 190), duplicates 0, too far 0; heartbeats 0; gaps 2 (longest 4608.8 us)
+    recovery: 2 requests (0 refused, 0 failed), 138 packets, 138 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 71705, held 62 (peak 62), duplicates 0, too far 0; heartbeats 2; gaps 1 (longest 10612.2 us)
+    recovery: 1 requests (0 refused, 0 failed), 255 packets, 255 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 204.8  p90 229.4  p99 1081.3  p99.9 7405.6  max 10302.2 us
-  send -> applied to the book  n 281825  p50 204.8  p90 231.4  p99 1130.5  p99.9 7471.1  max 10302.8 us
+  send -> first copy received  n 281825  p50 208.9  p90 606.2  p99 7995.4  p99.9 17825.8  max 19539.8 us
+  send -> applied to the book  n 281825  p50 210.9  p90 606.2  p99 7995.4  p99.9 18874.4  max 19540.4 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: PASS
 
@@ -121,117 +124,194 @@ mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
   line A: sent 279025, dropped 2800, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
   line B: sent 278982, dropped 2843, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 7891.5 us behind schedule, mean 101.60 us
+  sent in 3.118 s (90387 packets/s per line); latest send 299632.6 us behind schedule, mean 58976.23 us
 $ mtbt_receiver --verify feed.mtbt --idle-ms 1000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
   datagrams: line A 279050, line B 279007; decode errors 0, wrong stream 0, unexpected 0
   kernel drops (receive buffer full): line A 0, line B 0
-  applied 31581 messages in 2.899 s; book holds 27320 orders
-  stream 1: through seq 12585 (known 14119); next 11050, held 3067 (peak 1532), duplicates 13869, too far 0; heartbeats 18; gaps 98 (longest 745.9 us)  STUCK at a gap
-  stream 2: through seq 10720 (known 73444); next 8752, held 64687 (peak 62719), duplicates 71983, too far 0; heartbeats 10; gaps 91 (longest 673.7 us)  STUCK at a gap
-  stream 3: through seq 5920 (known 122495); next 4904, held 66546 (peak 65530), duplicates 70013, too far 101038; heartbeats 10; gaps 47 (longest 542.6 us)  STUCK at a gap
-  stream 4: through seq 2356 (known 71767); next 2070, held 65811 (peak 65525), duplicates 66563, too far 7654; heartbeats 12; gaps 16 (longest 274.7 us)  STUCK at a gap
+  applied 31581 messages in 3.199 s; book holds 27320 orders
+  stream 1: through seq 12585 (known 14119); next 10963, held 3154 (peak 1532), duplicates 13869, too far 0; heartbeats 18; gaps 96 (longest 429.4 us)  STUCK at a gap
+  stream 2: through seq 10720 (known 73444); next 8702, held 64737 (peak 62719), duplicates 71983, too far 0; heartbeats 10; gaps 90 (longest 857.5 us)  STUCK at a gap
+  stream 3: through seq 5920 (known 122495); next 4694, held 66756 (peak 65530), duplicates 70013, too far 101038; heartbeats 10; gaps 43 (longest 1374.3 us)  STUCK at a gap
+  stream 4: through seq 2356 (known 71767); next 2068, held 65813 (peak 65525), duplicates 66563, too far 7654; heartbeats 12; gaps 16 (longest 289.6 us)  STUCK at a gap
   book: modify-as-new 35, cancel-unknown 0, trade side unknown 150, zero 0, bad token 0
-  send -> first copy received  n 226887  p50 3.2  p90 5.4  p99 204.8  p99.9 270.3  max 1008.9 us
-  send -> applied to the book  n 31581  p50 3.5  p90 108.5  p99 227.3  p99.9 466.9  max 1003.1 us
+  send -> first copy received  n 226887  p50 5.9  p90 9.9  p99 217.1  p99.9 712.7  max 3904.5 us
+  send -> applied to the book  n 31581  p50 6.1  p90 135.2  p99 356.4  p99.9 1212.4  max 1351.9 us
   complete: NO
-  verify: 31581 states checked, 0 mismatched, 250244 missing; 607 instruments, 477 differ; orders 27320 vs 161477
+  verify: 31581 states checked, 0 mismatched, 250244 missing, 0 skipped by snapshots; 607 instruments, 477 differ; orders 27320 vs 161477
   first difference: stream 3 seq 5921
   verify: FAIL
 scenario: PASS (stuck as expected, nothing applied wrongly)
 
 ### 5 both lines lose 1% (independently), tick recovery
-$ mtbt_sender --pace rate:100000 --faults-a drop=0.01,seed=1 --faults-b drop=0.01,seed=2 --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace rate:100000 --faults-a drop=0.01,seed=1 --faults-b drop=0.01,seed=2 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
-  line A: sent 279025, dropped 2800, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  line B: sent 278982, dropped 2843, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 14823.6 us behind schedule, mean 592.40 us
-  recovery: 29 connections (0 refused, 0 closed for no request), 29 requests, 29 served, 218 messages resent
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
+  line A: sent 279025, dropped 2800, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 20
+  line B: sent 278982, dropped 2843, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 20
+  sent in 3.539 s (79636 packets/s per line); latest send 720396.8 us behind schedule, mean 346781.48 us
+  recovery: 32 connections (0 refused, 0 closed for no request), 32 requests, 32 served, 468 messages resent
+  snapshots: 48 taken, 0 served
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 279030, line B 278966; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 0, line B 0
-  applied 281825 messages in 2.818 s; book holds 161477 orders
-  stream 1: through seq 14119 (known 14119); next 12374, held 1745 (peak 76), duplicates 13865, too far 0; heartbeats 8; gaps 111 (longest 2887.3 us)
+  datagrams: line A 278733, line B 278554; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 292, line B 414
+  applied 281825 messages in 3.538 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 12427, held 1692 (peak 105), duplicates 13869, too far 0; heartbeats 0; gaps 109 (longest 4687.2 us)
     recovery: 2 requests (0 refused, 0 failed), 2 packets, 2 messages first received this way
-  stream 2: through seq 73444 (known 73444); next 62457, held 10987 (peak 449), duplicates 72066, too far 0; heartbeats 0; gaps 612 (longest 4576.1 us)
-    recovery: 6 requests (0 refused, 0 failed), 96 packets, 6 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 102852, held 19643 (peak 283), duplicates 120007, too far 0; heartbeats 0; gaps 1018 (longest 6488.0 us)
-    recovery: 10 requests (0 refused, 0 failed), 10 packets, 10 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 59800, held 11967 (peak 319), duplicates 70441, too far 0; heartbeats 2; gaps 615 (longest 8199.5 us)
-    recovery: 11 requests (0 refused, 0 failed), 110 packets, 11 messages first received this way
+  stream 2: through seq 73444 (known 73444); next 63575, held 9869 (peak 222), duplicates 71979, too far 0; heartbeats 0; gaps 633 (longest 5017.5 us)
+    recovery: 7 requests (0 refused, 0 failed), 7 packets, 5 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 103494, held 19001 (peak 386), duplicates 119909, too far 0; heartbeats 0; gaps 1023 (longest 4749.6 us)
+    recovery: 11 requests (0 refused, 0 failed), 98 packets, 86 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 60036, held 11731 (peak 494), duplicates 70173, too far 0; heartbeats 0; gaps 606 (longest 15256.2 us)
+    recovery: 12 requests (0 refused, 0 failed), 361 packets, 233 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 3.8  p90 6.3  p99 208.9  p99.9 2883.6  max 8225.9 us
-  send -> applied to the book  n 281825  p50 4.5  p90 129.0  p99 1638.4  p99.9 4522.0  max 8226.4 us
+  send -> first copy received  n 281825  p50 7.2  p90 12.4  p99 438.3  p99.9 12714.0  max 17968.3 us
+  send -> applied to the book  n 281825  p50 8.1  p90 163.8  p99 3506.2  p99.9 14286.8  max 17969.1 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: PASS
 
 ### 6 both lines: 5% drop, bursts of 16, 2% dup, 2% reorder; tick recovery
-$ mtbt_sender --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace rate:100000, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
   line A: sent 264333, dropped 13569, burst-dropped 9184, duplicated 5261, reordered 5085, send errors 0, heartbeats 25
   line B: sent 264470, dropped 13618, burst-dropped 8848, duplicated 5111, reordered 5150, send errors 0, heartbeats 25
-  sent in 2.818 s (99993 packets/s per line); latest send 3553.6 us behind schedule, mean 19.99 us
-  recovery: 219 connections (0 refused, 0 closed for no request), 219 requests, 219 served, 214449 messages resent
+  sent in 3.178 s (88691 packets/s per line); latest send 358749.5 us behind schedule, mean 88713.37 us
+  recovery: 241 connections (0 refused, 0 closed for no request), 241 requests, 230 served, 208994 messages resent
+  snapshots: 48 taken, 0 served
+    refused (too soon after the last request): 11
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 264346, line B 264483; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 0, line B 0
-  applied 281825 messages in 2.854 s; book holds 161477 orders
-  stream 1: through seq 14119 (known 14119); next 5444, held 8675 (peak 861), duplicates 14843, too far 0; heartbeats 12; gaps 310 (longest 19014.0 us)
-    recovery: 43 requests (0 refused, 0 failed), 2583 packets, 75 messages first received this way
-  stream 2: through seq 73444 (known 73444); next 11136, held 62308 (peak 2035), duplicates 100895, too far 0; heartbeats 4; gaps 726 (longest 67378.2 us)
-    recovery: 116 requests (0 refused, 0 failed), 36713 packets, 405 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 3364, held 119131 (peak 16293), duplicates 213727, too far 0; heartbeats 4; gaps 175 (longest 949890.7 us)
-    recovery: 52 requests (0 refused, 0 failed), 106170 packets, 763 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 1188, held 70579 (peak 50163), duplicates 131962, too far 0; heartbeats 6; gaps 54 (longest 2090119.3 us)
-    recovery: 8 requests (0 refused, 0 failed), 68983 packets, 465 messages first received this way
+  datagrams: line A 264157, line B 264296; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 197, line B 195
+  applied 281825 messages in 3.253 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 5424, held 8695 (peak 1124), duplicates 14790, too far 0; heartbeats 16; gaps 305 (longest 28741.5 us)
+    recovery: 44 requests (1 refused, 0 failed), 2530 packets, 75 messages first received this way
+  stream 2: through seq 73444 (known 73444); next 10474, held 62970 (peak 1846), duplicates 97622, too far 0; heartbeats 8; gaps 682 (longest 79694.8 us)
+    recovery: 128 requests (6 refused, 0 failed), 33440 packets, 405 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 2582, held 119913 (peak 11075), duplicates 213114, too far 0; heartbeats 8; gaps 112 (longest 1044208.4 us)
+    recovery: 60 requests (4 refused, 0 failed), 105887 packets, 917 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 1120, held 70647 (peak 49505), duplicates 130054, too far 0; heartbeats 10; gaps 48 (longest 2467896.5 us)
+    recovery: 9 requests (0 refused, 0 failed), 67137 packets, 470 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 3.5  p90 104.4  p99 1278.0  p99.9 390070.3  max 2076511.6 us
-  send -> applied to the book  n 281825  p50 18087.9  p90 931135.5  p99 2030043.1  p99.9 2076513.6  max 2076513.6 us
+  send -> first copy received  n 281825  p50 6.9  p90 213.0  p99 5898.2  p99.9 473956.4  max 2430564.2 us
+  send -> applied to the book  n 281825  p50 20971.5  p90 1191182.3  p99 2382364.7  p99.9 2430567.7  max 2430567.7 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: PASS
 
 ### 7 lossless, full speed, tick recovery
-$ mtbt_sender --pace max --recovery-port 33000 --serve-ms 1500
+$ mtbt_sender --pace max --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
 mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
   pace max, line B delay 200 us
-  tick recovery on 127.0.0.1:33000
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
   line A: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 20
   line B: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 20
-  sent in 1.618 s (174198 packets/s per line)
-  recovery: 1 connections (0 refused, 0 closed for no request), 1 requests, 1 served, 263 messages resent
+  sent in 3.430 s (82169 packets/s per line)
+  recovery: 1 connections (0 refused, 0 closed for no request), 1 requests, 1 served, 51 messages resent
+  snapshots: 48 taken, 0 served
 $ mtbt_receiver --verify feed.mtbt --recovery-port 33000
 mtbt_receiver: listening on lines AB
   receive buffer granted: 425984 bytes
-  datagrams: line A 281562, line B 281497; decode errors 0, wrong stream 0, unexpected 0
-  kernel drops (receive buffer full): line A 263, line B 308
-  applied 281825 messages in 1.617 s; book holds 161477 orders
-  stream 1: through seq 14119 (known 14119); next 14119, held 0 (peak 0), duplicates 14117, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
+  datagrams: line A 281774, line B 281688; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 51, line B 116
+  applied 281825 messages in 3.429 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 14119, held 0 (peak 0), duplicates 14116, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
   stream 2: through seq 73444 (known 73444); next 73444, held 0 (peak 0), duplicates 73435, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
-  stream 3: through seq 122495 (known 122495); next 122074, held 421 (peak 421), duplicates 122178, too far 0; heartbeats 0; gaps 1 (longest 3931.9 us)
-    recovery: 1 requests (0 refused, 0 failed), 263 packets, 263 messages first received this way
-  stream 4: through seq 71767 (known 71767); next 71767, held 0 (peak 0), duplicates 71767, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
+  stream 3: through seq 122495 (known 122495); next 122317, held 178 (peak 178), duplicates 122401, too far 0; heartbeats 0; gaps 1 (longest 4781.3 us)
+    recovery: 1 requests (0 refused, 0 failed), 51 packets, 51 messages first received this way
+  stream 4: through seq 71767 (known 71767); next 71767, held 0 (peak 0), duplicates 71736, too far 0; heartbeats 0; gaps 0 (longest 0.0 us)
     recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
   book: modify-as-new 588, cancel-unknown 0, trade side unknown 5461, zero 0, bad token 0
-  send -> first copy received  n 281825  p50 3.5  p90 5.2  p99 622.6  p99.9 6422.5  max 9592.5 us
-  send -> applied to the book  n 281825  p50 3.8  p90 5.6  p99 802.8  p99.9 6422.5  max 9593.2 us
+  send -> first copy received  n 281825  p50 6.8  p90 11.5  p99 389.1  p99.9 15728.6  max 20108.5 us
+  send -> applied to the book  n 281825  p50 7.2  p90 12.2  p99 409.6  p99.9 15728.6  max 20109.8 us
   complete: yes
-  verify: 281825 states checked, 0 mismatched, 0 missing; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: 281825 states checked, 0 mismatched, 0 missing, 0 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
   verify: PASS
 scenario: REPORTED (exit 0; not a pass/fail check)
+
+### 8 late join (2 s after the sender), snapshots
+$ mtbt_sender --pace rate:100000 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
+(receiver started 2 s after the sender)
+mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
+  pace rate:100000, line B delay 200 us
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
+  line A: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 24
+  line B: sent 281825, dropped 0, burst-dropped 0, duplicated 0, reordered 0, send errors 0, heartbeats 24
+  sent in 3.397 s (82974 packets/s per line); latest send 578086.7 us behind schedule, mean 76464.63 us
+  recovery: 13 connections (0 refused, 0 closed for no request), 13 requests, 4 served, 55175 messages resent
+  snapshots: 48 taken, 7 served
+    refused (too soon after the last request): 2
+$ mtbt_receiver --verify feed.mtbt --recovery-port 33000 --snapshot-behind 2000
+mtbt_receiver: listening on lines AB
+  receive buffer granted: 425984 bytes
+  datagrams: line A 70809, line B 70459; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 2783, line B 2095
+  applied 281825 messages in 1.251 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 4138, held 322 (peak 322), duplicates 4274, too far 0; heartbeats 0; gaps 1 (longest 25531.4 us)
+    recovery: 1 requests (0 refused, 0 failed), 180 packets, 180 messages first received this way
+    snapshots: 1 loaded (0 stale, ignored), 9658 messages skipped: 1-9658
+  stream 2: through seq 73444 (known 73444); next 71399, held 2045 (peak 1759), duplicates 19601, too far 0; heartbeats 0; gaps 2 (longest 90744.1 us)
+    recovery: 2 requests (1 refused, 0 failed), 54752 packets, 54048 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 23351, held 2984 (peak 2984), duplicates 26274, too far 6661; heartbeats 0; gaps 1 (longest 265436.1 us)
+    recovery: 0 requests (0 refused, 0 failed), 0 packets, 0 messages first received this way
+    snapshots: 2 loaded (3 stale, ignored), 98485 messages skipped: 1-92722 92724-98486
+  stream 4: through seq 71767 (known 71767); next 14742, held 3174 (peak 2708), duplicates 17478, too far 0; heartbeats 0; gaps 1 (longest 207271.7 us)
+    recovery: 2 requests (1 refused, 0 failed), 243 packets, 243 messages first received this way
+    snapshots: 1 loaded (0 stale, ignored), 54250 messages skipped: 1-54250
+  book: modify-as-new 294, cancel-unknown 0, trade side unknown 2471, zero 0, bad token 0
+  send -> first copy received  n 122155  p50 729.1  p90 1610612.7  p99 2181038.1  p99.9 2190604.3  max 2190604.3 us
+  send -> applied to the book  n 119428  p50 21758.0  p90 1610612.7  p99 2181038.1  p99.9 2190626.1  max 2190626.1 us
+  complete: yes
+  verify: 119432 states checked, 0 mismatched, 0 missing, 162393 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: PASS
+scenario: PASS (snapshots loaded)
+
+### 9 as 6, with snapshots when 2000 messages behind
+$ mtbt_sender --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7 --faults-b drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=8 --recovery-port 33000 --serve-ms 1500 --snapshot-interval-ms 1000
+mtbt_sender: 281825 packets on 4 streams from /home/madha/scratch/feed/feed.mtbt
+  pace rate:100000, line B delay 200 us
+  tick recovery on 127.0.0.1:33000, snapshots every 1000 ms of exchange time
+  line A: sent 264333, dropped 13569, burst-dropped 9184, duplicated 5261, reordered 5085, send errors 0, heartbeats 23
+  line B: sent 264470, dropped 13618, burst-dropped 8848, duplicated 5111, reordered 5150, send errors 0, heartbeats 23
+  sent in 2.912 s (96796 packets/s per line); latest send 106384.6 us behind schedule, mean 59158.80 us
+  recovery: 222 connections (0 refused, 0 closed for no request), 222 requests, 201 served, 146701 messages resent
+  snapshots: 48 taken, 5 served
+    refused (too soon after the last request): 12
+    refused (no snapshot yet): 4
+$ mtbt_receiver --verify feed.mtbt --recovery-port 33000 --snapshot-behind 2000
+mtbt_receiver: listening on lines AB
+  receive buffer granted: 425984 bytes
+  datagrams: line A 263708, line B 263758; decode errors 0, wrong stream 0, unexpected 0
+  kernel drops (receive buffer full): line A 644, line B 731
+  applied 281825 messages in 2.987 s; book holds 161477 orders
+  stream 1: through seq 14119 (known 14119); next 5428, held 8691 (peak 861), duplicates 14918, too far 0; heartbeats 12; gaps 302 (longest 30113.7 us)
+    recovery: 43 requests (1 refused, 0 failed), 2658 packets, 75 messages first received this way
+  stream 2: through seq 73444 (known 73444); next 9014, held 64430 (peak 3738), duplicates 103084, too far 0; heartbeats 8; gaps 578 (longest 113616.0 us)
+    recovery: 114 requests (11 refused, 0 failed), 38902 packets, 405 messages first received this way
+  stream 3: through seq 122495 (known 122495); next 3088, held 118883 (peak 14690), duplicates 189006, too far 0; heartbeats 8; gaps 145 (longest 1806400.6 us)
+    recovery: 47 requests (2 refused, 0 failed), 82276 packets, 897 messages first received this way
+    snapshots: 3 loaded (1 stale, ignored), 23415 messages skipped: 98459-103550 103637-115688 115857-122127
+  stream 4: through seq 71767 (known 71767); next 596, held 70857 (peak 45703), duplicates 86134, too far 0; heartbeats 10; gaps 33 (longest 2170401.9 us)
+    recovery: 9 requests (2 refused, 0 failed), 22865 packets, 151 messages first received this way
+    snapshots: 1 loaded (0 stale, ignored), 45947 messages skipped: 25751-71697
+  book: modify-as-new 347, cancel-unknown 0, trade side unknown 3280, zero 0, bad token 0
+  send -> first copy received  n 280987  p50 6.7  p90 227.3  p99 10092.5  p99.9 65011.7  max 266941.2 us
+  send -> applied to the book  n 212459  p50 12976.1  p90 102760.4  p99 222298.1  p99.9 266338.3  max 266943.9 us
+  complete: yes
+  verify: 212463 states checked, 0 mismatched, 0 missing, 69362 skipped by snapshots; 607 instruments, 0 differ; orders 161477 vs 161477
+  verify: PASS
+scenario: PASS
 
 ALL SCENARIOS PASS

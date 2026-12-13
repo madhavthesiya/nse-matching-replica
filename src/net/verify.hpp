@@ -7,6 +7,9 @@
 //
 // Per-stream hashes can be compared even though the receiver interleaves streams in its own
 // order: a stream's hash depends only on that stream's messages.
+//
+// Messages a snapshot covered were never applied one by one: they count as skipped, and
+// the state checked for them is the one at the snapshot's last sequence number.
 
 #include "feed/book_builder.hpp"
 #include "net/feed_file.hpp"
@@ -22,6 +25,7 @@ struct VerifyResult {
     std::size_t states_checked = 0;
     std::size_t state_mismatches = 0;
     std::size_t states_missing = 0; // the receiver never applied these messages
+    std::size_t states_skipped = 0; // covered by a snapshot
     std::int16_t first_bad_stream = 0;
     std::int32_t first_bad_seq = 0;
     std::size_t tokens_checked = 0;
