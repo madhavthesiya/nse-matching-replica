@@ -45,9 +45,9 @@ def main(path):
         print("send -> the first copy read, from either line. p50 range: lowest and highest run median.")
         print("syscalls/dgram: read system calls per datagram, empty ones included. cores: process CPU")
         print("time over the run's active time. drops: kernel drops, all runs. late: the sender's worst")
-        print("lateness against its schedule, median over runs: at a fixed rate, more than a few hundred")
-        print("µs means the sender could not hold the rate; in realtime it is the opening burst (every")
-        print("message of the pre-open book is due at once). Latency starts when a packet actually left.")
+        print("lateness against its schedule, median over runs. At a fixed rate it is the sender falling")
+        print("behind, for one preemption or for good; in realtime it is the opening burst (every message")
+        print("of the pre-open book is due at once). Latency starts when a packet actually left.")
         print()
         print("| configuration | ok | p50 applied | p50 range | p99 applied | p99.9 applied | max applied "
               "| p50 first copy | p99 first copy | syscalls/dgram | cores | drops | recovered | late |")

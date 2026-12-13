@@ -12,10 +12,12 @@
 # burst of ~130K orders all stamped 09:15:00, then 12 s of trading). Then full speed, with
 # the kernel's default receive buffer and a 32 MB one, for kernel drops and throughput.
 # Why 25K: every sendto to loopback multicast also runs the receive side of the kernel's
-# path (a softirq on the sender's CPU), for both lines. In a smoke run the pinned sender
-# managed only 60-108K packets per line per second at full speed, so a 100K schedule left it
-# seconds behind: a saturated sender, not a steady load. The table's "late" column shows
-# whether the sender kept to its schedule. (In realtime, "late" is the opening burst itself.)
+# path (a softirq on the sender's CPU), for both lines, so the pinned sender's own ceiling is
+# low. The committed smoke run (results/stage4-latency-smoke-*) measures it: the full-speed
+# "sent/s per line" column, and the "late" column at rate:100000. A 100K schedule runs the
+# sender close to that ceiling, and its lateness would shape the tail; 25K leaves headroom.
+# The table's "late" column shows whether the sender kept to its schedule. (In realtime,
+# "late" is the opening burst itself.)
 #
 # Method, as in Stage 3 (scripts/bench_compare.sh): REPS repetitions; each runs every
 # configuration once, in an order rotated by one each repetition, so a slow patch of the
