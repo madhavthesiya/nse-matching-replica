@@ -43,7 +43,7 @@ On WSL2 this works without root. Only raising `net.core.rmem_max` (see below) ne
 One thread does everything:
 
 1. joins both lines of every stream (8 sockets for 4 streams);
-2. busy-polls them with non-blocking `recv`;
+2. reads them without blocking: by default it busy-polls with one `recv` per datagram (the other ways are under [Reading the sockets](#reading-the-sockets));
 3. decodes each packet strictly;
 4. passes each stream's packets through a **sequencer** (`src/net/sequencer.hpp`);
 5. applies messages in order to a `BookBuilder` (the receiver's order-id book from PR 4.2).
@@ -70,8 +70,13 @@ The sequencer is the arbitration between the two lines:
 
 | measure | from | to |
 |---|---|---|
-| send → first copy received | the sender taking the packet off its schedule | the receiver's `recv` returning the first copy, from either line |
+| send → first copy received | the sender taking the packet off its schedule | the receiver's `recv` (or `recvmmsg`: one time for the whole batch) returning the first copy, from either line |
 | send → applied to the book | same | the message applied to the `BookBuilder` |
+
+"Off its schedule" is when the packet actually left, not when it was due. A sender running
+behind schedule therefore does not show up as latency (the coordinated-omission problem,
+on the sending side). The sender reports its own lateness, and the latency harness prints it
+beside every row.
 
 The two differ when a packet arrives early and has to wait in the ring for a gap to fill.
 That is **head-of-line blocking**, and it is the main cost of line-A loss:
@@ -164,6 +169,39 @@ come in PR 4.8):
 - **Round trip:** with the threads floating, the shared line was 1.7× slower. Pinned, the three layouts were within each other's noise (coefficient of variation 6–14%). One value in flight at a time does not contend much; throughput is where the layout shows.
 - 64 against 128 bytes: no clear difference in this run. The quiet-machine runs in PR 4.8 decide it.
 
+## Reading the sockets
+
+`src/net/socket_reader.hpp`, used by Version A and by Version B's receiving thread alike.
+Two independent choices, `mtbt_receiver --read recv|recvmmsg[:BATCH] --wait busy|block`:
+
+| | how | costs |
+|---|---|---|
+| `recv` (default) | one system call per datagram, plus one that finds the socket empty | a system call per packet |
+| `recvmmsg` | up to 32 datagrams per call (one time stamp for the batch) | a batch shares one time; fewer calls when packets queue up |
+| busy-poll (default) | every pass tries every socket; never sleeps | a whole core, always; most calls find nothing |
+| block | `epoll_wait` until a socket is readable, then reads only those | a wake-up through the scheduler on every quiet-to-busy change |
+
+- **Blocking applies to the thread that reads the sockets.** Version B's applying thread still spins on the ring: blocking it too would need a second wake-up (an `eventfd`) on every hand-off.
+- **A blocked receiver wakes at least every millisecond**, to run tick recovery and to notice that the run is over. The recovery connection is not in the `epoll` set, so an answer from the recovery server can wait up to 1 ms.
+- **When `recvmmsg` returns less than a full batch, the socket is empty**, so the reader does not ask it again in that pass. That saves the empty call `recv` always needs.
+- **The reader counts** its system calls, the empty ones, `epoll_wait` calls and their timeouts. The receiver also reports the process's CPU time from the first packet to the end, because a busy-poller's latency is paid for in cores.
+- A datagram longer than 48 bytes is not an MTBT packet: it is counted as a decode error and skipped (`MSG_TRUNC`), in every mode.
+
+**Checked how** (`tests/unit/test_net_reader.cpp`, tag `[reader]`):
+
+- **Unit tests on plain UDP sockets:** in all four combinations, every datagram from every socket arrives in order, and one pass empties every socket. Blocking reads only the sockets that are readable and sleeps when none is. Oversize datagrams are skipped and counted; zero-length ones are passed on.
+- **End to end:** both versions run over loopback multicast with `recvmmsg` and with blocking, with a faulty line A, and every state is verified.
+- **Mutants:** 11 new ones. Among them: a reader that takes one datagram or one batch per pass, reads the wrong ready socket, never sleeps, or passes a truncated datagram on, and a receiver that ignores `--wait`.
+
+**The harness** (`scripts/latency_run.sh`) runs every combination on the real feed, for
+both versions, pinned and floating:
+
+- **Loads:** a steady 25K msgs/s, and the sample's own timing (the opening burst, then 12 s of trading).
+- **Order:** each repetition runs every configuration once, rotated, with an A/A pair for the noise floor, the method of Stage 3's `bench_compare.sh`.
+- **Full speed:** the kernel's default receive buffer against a 32 MB one, for kernel drops.
+- **Checks:** every run is verified message by message.
+- **Why not 100K msgs/s:** a smoke run showed the sender cannot hold it. Every `sendto` on loopback also runs the receive side's softirq on the sender's CPU, for both lines. A pinned sender peaked at 60–108K packets per line per second, so a 100K schedule finished seconds late: that measures a saturated sender, not a steady load.
+
 ## How it is checked
 
 - **Message by message.** With `--verify feed.mtbt`, the receiver records each stream's book hash after every message it applies. `src/net/verify.hpp` replays the feed file through a fresh `BookBuilder` and compares, message by message:
@@ -179,7 +217,7 @@ come in PR 4.8):
   5. both lines losing 1%, with recovery;
   6. heavy loss on both lines, with recovery;
   7. full speed, reported only;
-  8. a late join: the receiver starts 1 s after the sender and starts each stream from a snapshot;
+  8. a late join: the receiver starts 2 s after the sender and starts each stream from a snapshot;
   9. scenario 6 again, with a snapshot when a stream falls 2,000 messages behind;
   10. scenario 9 on Version B, with the threads pinned to CPUs 2 and 4;
   11. full speed on Version B, reported only.
@@ -188,11 +226,12 @@ come in PR 4.8):
   - fault rates and repeatability;
   - the pacer, the feed-file index, the send-time table, and the verifier itself.
 - **Loopback tests** (`tests/unit/test_net_loopback.cpp`, tag `[loopback]`): a real sender and receiver in one process, on their own groups and ports. One test has a faulty line A that B repairs; the other loses on both lines and must get stuck. If the machine has no loopback multicast, the tests are skipped with a message.
-- **Mutation check** (`scripts/mutation_check_stage4.sh`): 58 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots, 13 for the SPSC ring and Version B, 5 of those built under ThreadSanitizer).
+- **Mutation check** (`scripts/mutation_check_stage4.sh`): 69 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots, 14 for the SPSC ring and Version B, 5 of those built under ThreadSanitizer, and 10 for reading the sockets).
   - Left out on purpose: mutants that line B's copies would hide from every test, such as a sender that never releases reordered packets, or a receiver that ignores heartbeats. `feed_run.sh` is the check for those.
 
 ## Limits
 
 - **Loopback is not a network card.** There is no wire, no switch and no NIC interrupt coalescing, and the "network" shares CPUs with both programs. The latencies are this machine's loopback path and say nothing about a colocated feed handler.
-- **Shared laptop.** Latency tails (p99.9 in the milliseconds) are scheduler noise on a shared WSL2 laptop. The controlled runs are in PR 4.8.
-- **One thread.** Version A does everything on one thread. Version B (PR 4.7) splits receiving from book building across an SPSC ring.
+- **Shared laptop.** The latencies in `stage4-udp-run.txt` and `stage4-loss-sweep.txt` include scheduler noise on a shared WSL2 laptop; their tails (p99.9 in the milliseconds) say little. The controlled runs are the latency harness's (`results/stage4-latency-*.txt`).
+- **No kernel time stamps.** The receive time is taken in user space after the read returns, so "first copy" includes the wake-up and the system call. Kernel receive stamps (`SO_TIMESTAMPNS`) would split the kernel's share from the receiver's, but they use another clock (`CLOCK_REALTIME`); not done.
+- **No kernel bypass.** A colocated feed handler would read the NIC directly (DPDK, ef_vi, or `AF_XDP`) and use the NIC's hardware time stamps. Loopback has no NIC, so none of that can be measured here.

@@ -11,7 +11,8 @@ cd "$(dirname "$0")/.."
 FILES="src/mtbt/codec.cpp src/mtbt/codec.hpp src/mtbt/master.cpp src/feed/book_builder.cpp src/feed/feed_builder.cpp
        src/net/sequencer.cpp src/net/sequencer.hpp src/net/faults.cpp src/net/pacer.cpp src/net/feed_file.cpp
        src/net/send_times.cpp src/net/receiver.cpp src/net/verify.cpp src/net/recovery_server.cpp
-       src/net/recovery_client.cpp src/net/snapshot_store.cpp src/net/spsc_ring.hpp"
+       src/net/recovery_client.cpp src/net/snapshot_store.cpp src/net/spsc_ring.hpp
+       src/net/socket_reader.hpp src/net/socket_reader.cpp"
 C=src/mtbt/codec.cpp
 H=src/mtbt/codec.hpp
 M=src/mtbt/master.cpp
@@ -29,6 +30,8 @@ RS=src/net/recovery_server.cpp
 RC=src/net/recovery_client.cpp
 SS=src/net/snapshot_store.cpp
 SR=src/net/spsc_ring.hpp
+RD=src/net/socket_reader.hpp
+RDC=src/net/socket_reader.cpp
 TESTS="[mtbt],[feed],[net]"
 
 if ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
@@ -258,9 +261,25 @@ run "ring: empty not noticed"             $SR '            if (head == refresh_t
                 return nullptr;' '            if (false) {
                 return nullptr;'
 run "ring: two slots share one index"     $SR 'mask_(capacity - 1)' 'mask_(capacity - 2)'
-run "pipeline: datagram length lost"      $RX 'd.length = static_cast<std::uint8_t>(n);' 'd.length = 0;'
-run "pipeline: every datagram on socket 0" $RX 'd.socket = static_cast<std::uint16_t>(i);' 'd.socket = 0;'
-run "pipeline: not stamped"               $RX 'd.received = now_ns();' 'd.received = 0;'
+run "pipeline: datagram length lost"      $RX 'd.length = static_cast<std::uint8_t>(bytes.size());' 'd.length = 0;'
+run "pipeline: every datagram on socket 0" $RX 'd.socket = static_cast<std::uint16_t>(socket);' 'd.socket = 0; (void)socket;'
+run "pipeline: not stamped"               $RX 'd.received = received;' 'd.received = 0; (void)received;'
+run "pipeline: reader not asked to stamp" $RX 'reader.pass(true, kBlockTimeoutMs, push);' 'reader.pass(false, kBlockTimeoutMs, push);'
+# How the sockets are read (PR 4.8): recv / recvmmsg, busy-polling / blocking.
+run "reader: recv, one datagram per pass" $RD '            on(socket, std::span<const std::byte>(buffer.data(), static_cast<std::size_t>(got)), received);' '            on(socket, std::span<const std::byte>(buffer.data(), static_cast<std::size_t>(got)), received);
+            return n;'
+run "reader: recv, not stamped"           $RD '            const std::int64_t received = stamp ? now_ns() : 0;' '            const std::int64_t received = 0;'
+run "reader: recv, oversize passed on"    $RD 'if (static_cast<std::size_t>(got) > buffer.size()) {' 'if (false) {'
+run "reader: recvmmsg, truncation missed" $RD 'if ((h.msg_hdr.msg_flags & MSG_TRUNC) != 0) {' 'if (false) {'
+run "reader: recvmmsg, one batch a pass"  $RD 'if (static_cast<std::size_t>(got) < headers_.size()) {' 'if (true) {'
+run "reader: recvmmsg, short batch read again" $RD 'if (static_cast<std::size_t>(got) < headers_.size()) {' 'if (false) {'
+run "reader: block, wrong socket read"    $RDC 'ready_.push_back(events_[static_cast<std::size_t>(k)].data.u32);' 'ready_.push_back(0);'
+run "reader: block never sleeps"          $RDC 'static_cast<int>(events_.size()), timeout_ms);' 'static_cast<int>(events_.size()), 0); (void)timeout_ms;'
+run "receiver: Version A ignores --wait"  $RX 'SocketReader reader(socket_fds(), config_.read_call, config_.wait, config_.read_batch);
+    const bool stamp' 'SocketReader reader(socket_fds(), config_.read_call, WaitMode::BusyPoll, config_.read_batch);
+    const bool stamp'
+run "receiver: read counters not reported" $RX '    report_.reads = reader.counters();
+    return finish(clock);' '    return finish(clock);'
 run "pipeline: caller left pinned"        $RX '            pthread_setaffinity_np(pthread_self(), sizeof old_, &old_);' '            (void)old_;'
 run "pipeline: caller pinned before the receiving thread starts" $RX '        return run_pipeline(); // pins the caller itself' '        const ScopedPin early(config_.apply_cpu);
         return run_pipeline(); // pins the caller itself'

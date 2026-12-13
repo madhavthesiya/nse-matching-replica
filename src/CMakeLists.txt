@@ -70,6 +70,7 @@ add_library(nse_net
   net/snapshot_store.cpp
   net/recovery_server.cpp
   net/recovery_client.cpp
+  net/socket_reader.cpp
   net/receiver.cpp
   net/verify.cpp)
 target_include_directories(nse_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

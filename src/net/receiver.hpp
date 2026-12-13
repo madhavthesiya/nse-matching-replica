@@ -20,12 +20,19 @@
 // everything else exactly as Version A does. Either thread can be pinned to a CPU. The
 // receiving thread never drops: when the ring is full it waits (counted), and the kernel's
 // receive buffer absorbs the burst.
+//
+// How the sockets are read (net/socket_reader.hpp), in either version: one recv() per
+// datagram or recvmmsg() batches, busy-polling or blocking in epoll_wait. Blocking applies to
+// the thread that reads the sockets; Version B's applying thread always spins on the ring.
+// While blocked, the receiver wakes at least every millisecond to run recovery and to
+// notice that the run is over, so a recovery answer can wait up to 1 ms for it.
 
 #include "feed/book_builder.hpp"
 #include "mtbt/messages.hpp"
 #include "net/recovery_client.hpp"
 #include "net/send_times.hpp"
 #include "net/sequencer.hpp"
+#include "net/socket_reader.hpp"
 #include "net/udp.hpp"
 #include "timing/histogram.hpp"
 
@@ -63,6 +70,10 @@ struct ReceiverConfig {
     std::size_t pipeline_ring = 1 << 16;        // slots of 64 bytes; a power of two
     int rx_cpu = -1;                            // pin the receiving thread; -1: no pin
     int apply_cpu = -1;                         // pin the calling thread during run(); -1: no pin
+    // How the sockets are read (PR 4.8).
+    ReadCall read_call = ReadCall::Recv;
+    std::size_t read_batch = 32;                // datagrams per recvmmsg call
+    WaitMode wait = WaitMode::BusyPoll;
 };
 
 struct StreamReport {
@@ -97,7 +108,11 @@ struct ReceiverReport {
     timing::Histogram first_copy_ns;   // send -> first copy received (either line)
     timing::Histogram applied_ns;      // send -> applied to the book
     std::size_t latency_unknown = 0;   // applied, but the send time was not in the table
+    ReadCounters reads;                // system calls made to read the sockets
     std::int64_t elapsed_ns = 0;       // first packet to last
+    // CPU time the whole process (every thread) used from the first packet to the end of
+    // the run: what busy-polling costs. cpu_ns / elapsed_ns is the number of cores kept busy.
+    std::int64_t cpu_ns = 0;
     bool started = false;              // anything arrived
     bool complete = false;             // no stream stuck, and every expected seq applied
 
@@ -128,7 +143,10 @@ private:
         std::int64_t start = 0;
         std::int64_t first = 0;
         std::int64_t last = 0;
+        std::int64_t cpu_first = 0; // the process's CPU time at the first packet
     };
+
+    std::vector<int> socket_fds() const;
 
     ReceiverReport run_single();
     ReceiverReport run_pipeline();
