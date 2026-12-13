@@ -9,6 +9,8 @@
 // Pace: max | rate:MSGS_PER_SEC | realtime:SPEED (gaps over --max-gap-ms are cut).
 // With --recovery-port, a tick-recovery server (src/net/recovery_server.hpp) runs alongside,
 // resending only what the lines have carried, and keeps serving --serve-ms after the end.
+// It also serves snapshots, refreshed every --snapshot-interval-ms of exchange time
+// (default 30,000, as NSE does; 0 turns the snapshot service off).
 
 #include "net/recovery_server.hpp"
 #include "net/sender.hpp"
@@ -107,6 +109,7 @@ int main(int argc, char** argv) {
     std::string fault_log;
     int recovery_port = 0;
     double serve_ms = 3'000;
+    double snapshot_interval_ms = 30'000; // the spec refreshes every 30 s
     SenderConfig config;
     config.send_times = "/dev/shm/nse-mtbt-send-times";
     try {
@@ -141,12 +144,14 @@ int main(int argc, char** argv) {
                 recovery_port = static_cast<int>(number(argv[++i], arg));
             } else if (arg == "--serve-ms" && more) {
                 serve_ms = number(argv[++i], arg);
+            } else if (arg == "--snapshot-interval-ms" && more) {
+                snapshot_interval_ms = number(argv[++i], arg);
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--feed FILE] [--pace max|rate:N|realtime:SPEED] [--max-gap-ms MS]\n"
                              "          [--b-delay-us US] [--faults-a SPEC] [--faults-b SPEC] [--fault-log FILE]\n"
                              "          [--send-times PATH | --no-send-times] [--heartbeat-ms MS] [--linger N]\n"
-                             "          [--interface ADDR] [--recovery-port PORT [--serve-ms MS]]\n"
+                             "          [--interface ADDR] [--recovery-port PORT [--serve-ms MS] [--snapshot-interval-ms MS]]\n"
                              "  fault SPEC: drop=P,burst=PxLEN,dup=P,reorder=PxDEPTH,seed=N\n",
                              argv[0]);
                 return 2;
@@ -162,11 +167,17 @@ int main(int argc, char** argv) {
                     static_cast<long long>(config.line_b_delay / 1000));
         std::unique_ptr<RecoveryServer> recovery;
         if (recovery_port > 0) {
+            const auto interval = static_cast<std::int64_t>(snapshot_interval_ms * 1e6);
             recovery = std::make_unique<RecoveryServer>(feed, config.addresses.interface,
-                                                        static_cast<std::uint16_t>(recovery_port));
+                                                        static_cast<std::uint16_t>(recovery_port), RecoveryLimits{},
+                                                        interval);
             recovery->start();
             config.recovery = recovery.get();
-            std::printf("  tick recovery on %s:%d\n", config.addresses.interface.c_str(), recovery_port);
+            std::printf("  tick recovery on %s:%d", config.addresses.interface.c_str(), recovery_port);
+            if (interval > 0) {
+                std::printf(", snapshots every %g ms of exchange time", snapshot_interval_ms);
+            }
+            std::printf("\n");
         }
         std::fflush(stdout);
         const SenderStats stats = run_sender(feed, config);
@@ -200,6 +211,9 @@ int main(int argc, char** argv) {
             std::printf("  recovery: %zu connections (%zu refused, %zu closed for no request), %zu requests, "
                         "%zu served, %zu messages resent\n",
                         r.connections, r.refused_connections, r.deadline_closed, r.requests, r.served, r.messages);
+            if (r.snapshots_taken > 0) {
+                std::printf("  snapshots: %zu taken, %zu served\n", r.snapshots_taken, r.snapshots_served);
+            }
             for (int k = 0; k < static_cast<int>(Refusal::kCount); ++k) {
                 if (r.refusals[k] > 0) {
                     std::printf("    refused (%s): %zu\n", to_string(static_cast<Refusal>(k)), r.refusals[k]);

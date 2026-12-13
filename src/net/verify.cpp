@@ -6,6 +6,19 @@
 
 namespace nse::net {
 
+namespace {
+
+bool covered(const StreamReport& r, std::int32_t seq) {
+    for (const auto& [first, last] : r.skipped_ranges) {
+        if (seq >= first && seq <= last) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 VerifyResult verify_run(const FeedFile& feed, const std::vector<std::int16_t>& stream_of_token,
                         const ReceiverReport& report, const feed::BookBuilder& receiver_book) {
     VerifyResult v;
@@ -21,6 +34,10 @@ VerifyResult verify_run(const FeedFile& feed, const std::vector<std::int16_t>& s
         const PacketRef& r = feed.ref(i);
         const auto s = static_cast<std::size_t>(r.stream);
         const auto at = static_cast<std::size_t>(r.seq - 1);
+        if (s < report.streams.size() && covered(report.streams[s], r.seq)) {
+            ++v.states_skipped;
+            continue;
+        }
         const bool have = s < report.streams.size() && at < report.streams[s].states.size();
         if (!have) {
             ++v.states_missing;

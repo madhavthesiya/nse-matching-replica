@@ -80,4 +80,44 @@ The heavy-loss row is where tick recovery reaches its limit:
 - The spec's request is one contiguous range, so the only way to keep up is to ask for wide spans and take most of them as duplicates: 76% of the feed was sent twice.
 - The receiver fell behind: the median message waited 18 ms.
 
-This is the case snapshot recovery (PR 4.5) exists for: when a stream is far behind, load the book's picture and recover only what came after it.
+This is the case snapshot recovery exists for: when a stream is far behind, load the book's picture and recover only what came after it.
+
+## Snapshot recovery
+
+A snapshot is a stream's whole book at one sequence number: every live order on every
+instrument of the stream. The receiver asks for it with `O` (the request format, with both
+sequence numbers 0). The answer is a `B` response, then the snapshot: a 16-byte header
+(`last_seq`, record count) and one 30-byte record per order ([nse-format.md](nse-format.md)).
+NSE runs a separate snapshot server; here the tick-recovery server answers both, so one
+port and one set of connection limits cover both.
+
+The server keeps the snapshots in `src/net/snapshot_store.hpp`. The store follows only what
+the lines have carried, so a snapshot never shows the future. On each stream it refreshes
+at every `--snapshot-interval-ms` of **exchange time** (default 30,000 ms: NSE refreshes every
+30 seconds). It takes the
+snapshot just before the first message past each boundary, so a snapshot is the book at
+the end of an interval. Using exchange time keeps the snapshots the same however fast the
+feed is replayed.
+
+Loading one on the receiver (`Receiver::on_snapshot`):
+
+1. If `last_seq` is older than what the lines already delivered, ignore it (counted as
+   stale).
+2. Otherwise, clear the stream's orders from the book and load the snapshot's.
+3. Mark the sequence numbers it covered as skipped, move the sequencer to `last_seq + 1`,
+   and apply any held packets after it.
+4. The gap left between the snapshot and the line is a normal tick-recovery gap.
+
+The verifier checks the state at `last_seq` against the reference. Messages the snapshot
+covered count as skipped, not missing: they were never applied one by one, by design.
+
+### Policy
+
+| rule | value | why | test (`[snapshot]`) |
+|---|---|---|---|
+| refresh | each `interval` of exchange time, the book just before the first message past it | same snapshots at any replay speed | each snapshot is exactly the book at its last sequence number |
+| no snapshot yet | `B` with status `E` | the stream has not reached its first boundary | `O` gets `B` and the latest snapshot; before one exists, `E` |
+| when to ask | a stream that joined late (nothing applied yet), or a gap `≥ --snapshot-behind` messages | below that, replaying ticks is cheaper than a whole book | late joiner; a stream that falls far behind (each test isolates one rule) |
+| refused or failed | no snapshot for `snapshot_backoff` = 1 s; tick recovery goes on meanwhile | early in the day there is nothing to load yet | after a refusal, waits before asking again |
+| stale | a snapshot not newer than what is already applied is ignored | the lines may overtake the answer | a snapshot older than what the lines delivered is ignored (~200 per run) |
+| spacing, in flight | the same as tick requests | the server's limits are per address | (shared with tick recovery) |

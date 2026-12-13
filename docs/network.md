@@ -96,20 +96,22 @@ full. The receiver reads those drops from `/proc/net/udp`, matched by the socket
   - then every instrument's final book (hash and order count).
   
   A stream's hash depends only on that stream's messages, so the comparison holds even though the receiver interleaves the streams in its own arrival order.
-- **`scripts/feed_run.sh`**: seven scenarios on the real feed, written to `results/stage4-udp-run.txt`. Tick recovery is on in all but scenario 4:
+- **`scripts/feed_run.sh`**: nine scenarios on the real feed, written to `results/stage4-udp-run.txt`. Tick recovery is on in all but scenario 4:
   1. lossless;
   2. line A faulty (5% drops, bursts of 16, 2% duplicates, 2% reordering), B clean;
   3. line A silent;
   4. both lines losing 1% with no recovery, which must get stuck with nothing applied wrongly;
   5. both lines losing 1%, with recovery;
   6. heavy loss on both lines, with recovery;
-  7. full speed, reported only.
+  7. full speed, reported only;
+  8. a late join: the receiver starts 1 s after the sender and starts each stream from a snapshot;
+  9. scenario 6 again, with a snapshot when a stream falls 2,000 messages behind.
 - **Unit tests** (`tests/unit/test_net_parts.cpp`, tag `[net]`):
   - the sequencer: every row of the table above, plus two lossy, reordering lines merged over 5 seeds;
   - fault rates and repeatability;
   - the pacer, the feed-file index, the send-time table, and the verifier itself.
 - **Loopback tests** (`tests/unit/test_net_loopback.cpp`, tag `[loopback]`): a real sender and receiver in one process, on their own groups and ports. One test has a faulty line A that B repairs; the other loses on both lines and must get stuck. If the machine has no loopback multicast, the tests are skipped with a message.
-- **Mutation check** (`scripts/mutation_check_stage4.sh`): 34 mutants in `src/net` (22 for the lines, 12 for recovery).
+- **Mutation check** (`scripts/mutation_check_stage4.sh`): 45 mutants in `src/net` (22 for the lines, 12 for tick recovery, 11 for snapshots).
   - Left out on purpose: mutants that line B's copies would hide from every test, such as a sender that never releases reordered packets, or a receiver that ignores heartbeats. `feed_run.sh` is the check for those.
 
 ## Limits

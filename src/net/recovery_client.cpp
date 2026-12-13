@@ -40,22 +40,41 @@ bool RecoveryClient::may_request(std::int16_t stream, std::int64_t now) const no
            (!requested_before_ || now - last_request_ >= policy_.min_request_gap);
 }
 
+bool RecoveryClient::may_snapshot(std::int16_t stream, std::int64_t now) const noexcept {
+    return may_request(stream, now) && now >= slots_[static_cast<std::size_t>(stream)].snapshot_backoff_until;
+}
+
 void RecoveryClient::request(std::int16_t stream, std::int32_t first, std::int32_t last, std::int64_t now) {
     Slot& slot = slots_[static_cast<std::size_t>(stream)];
     const std::int64_t cap = static_cast<std::int64_t>(first) + policy_.max_messages - 1;
     last = static_cast<std::int32_t>(std::min<std::int64_t>(last, cap));
+    ++slot.counters.requests;
+    slot.snapshot = false;
+    start(slot, mtbt::Request{mtbt::MsgType::RecoveryRequest, stream, first, last}, now);
+}
+
+void RecoveryClient::request_snapshot(std::int16_t stream, std::int64_t now) {
+    Slot& slot = slots_[static_cast<std::size_t>(stream)];
+    ++slot.counters.snapshots;
+    slot.snapshot = true;
+    start(slot, mtbt::Request{mtbt::MsgType::SnapshotRequest, stream, 0, 0}, now);
+}
+
+void RecoveryClient::start(Slot& slot, const mtbt::Request& request, std::int64_t now) {
     last_request_ = now;
     requested_before_ = true;
-    ++slot.counters.requests;
     slot.started = now;
     slot.request_sent = 0;
     slot.response_seen = false;
     slot.eof = false;
     slot.in.clear();
     slot.in_at = 0;
-    const auto bytes = mtbt::encode_request(mtbt::Request{mtbt::MsgType::RecoveryRequest, stream, first, last});
+    const auto bytes = mtbt::encode_request(request);
     std::copy(bytes.begin(), bytes.end(), slot.request);
+    connect_slot(slot);
+}
 
+void RecoveryClient::connect_slot(Slot& slot) {
     slot.fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (slot.fd < 0) {
         ++slot.counters.failed;
@@ -120,13 +139,17 @@ bool RecoveryClient::take_response(Slot& slot, std::span<const std::byte> packet
     mtbt::Packet p;
     const auto* r = mtbt::decode_packet(packet, p) == mtbt::DecodeError::Ok ? std::get_if<mtbt::ResponseMsg>(&p.body)
                                                                             : nullptr;
-    if (r == nullptr || r->type != mtbt::MsgType::RecoveryResponse) {
+    const mtbt::MsgType want = slot.snapshot ? mtbt::MsgType::SnapshotResponse : mtbt::MsgType::RecoveryResponse;
+    if (r == nullptr || r->type != want) {
         ++slot.counters.bad_packets;
         close(slot, true);
         return false;
     }
     if (!r->success) {
         ++slot.counters.refused;
+        if (slot.snapshot) {
+            slot.snapshot_backoff_until = slot.started + policy_.snapshot_backoff;
+        }
         close(slot, false);
         return false;
     }
@@ -162,6 +185,9 @@ void RecoveryClient::close(Slot& slot, bool failed) {
     slot.eof = false;
     if (failed) {
         ++slot.counters.failed;
+        if (slot.snapshot) {
+            slot.snapshot_backoff_until = slot.started + policy_.snapshot_backoff;
+        }
     }
 }
 
