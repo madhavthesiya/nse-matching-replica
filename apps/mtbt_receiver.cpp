@@ -97,12 +97,14 @@ int main(int argc, char** argv) {
                 config.recovery_port = static_cast<std::uint16_t>(std::stoi(argv[++i]));
             } else if (arg == "--gap-timeout-us" && more) {
                 config.recovery.gap_timeout = std::stoll(argv[++i]) * 1'000;
+            } else if (arg == "--max-run-s" && more) {
+                config.max_run = static_cast<std::int64_t>(std::stod(argv[++i]) * 1e9);
             } else if (arg == "--snapshot-behind" && more) {
                 config.snapshot_behind = static_cast<std::int32_t>(std::stol(argv[++i]));
             } else {
                 std::fprintf(stderr,
                              "usage: %s [--master CSV] [--verify FEED] [--lines ab|a|b] [--rcvbuf BYTES]\n"
-                             "          [--ring N] [--idle-ms MS] [--start-timeout-s S]\n"
+                             "          [--ring N] [--idle-ms MS] [--start-timeout-s S] [--max-run-s S]\n"
                              "          [--send-times PATH | --no-send-times] [--interface ADDR]\n"
                              "          [--recovery-port PORT [--gap-timeout-us US] [--snapshot-behind N]]\n",
                              argv[0]);
@@ -164,8 +166,9 @@ int main(int argc, char** argv) {
         print_latency("send -> applied to the book", report.applied_ns);
         bool ok = report.complete;
         std::printf("  complete: %s\n", report.complete ? "yes" : "NO");
+        VerifyResult v;
         if (feed) {
-            const VerifyResult v = verify_run(*feed, stream_of_token, report, receiver.book());
+            v = verify_run(*feed, stream_of_token, report, receiver.book());
             std::printf("  verify: %zu states checked, %zu mismatched, %zu missing, %zu skipped by snapshots; "
                         "%zu instruments, %zu differ; orders %zu vs %zu\n",
                         v.states_checked, v.state_mismatches, v.states_missing, v.states_skipped, v.tokens_checked,
@@ -176,6 +179,28 @@ int main(int argc, char** argv) {
             std::printf("  verify: %s\n", v.ok() ? "PASS" : "FAIL");
             ok = ok && v.ok();
         }
+        // One line for scripts (scripts/loss_sweep.sh): totals over all streams.
+        std::size_t requests = 0, refused = 0, failed = 0, recovered = 0, loaded = 0, stale = 0, skipped = 0;
+        for (std::size_t s = 1; s < report.streams.size(); ++s) {
+            const StreamReport& r = report.streams[s];
+            requests += r.recovery.requests;
+            refused += r.recovery.refused;
+            failed += r.recovery.failed;
+            recovered += r.recovered;
+            loaded += r.snapshots_loaded;
+            stale += r.snapshots_stale;
+            skipped += r.skipped;
+        }
+        const auto us = [&](double p) {
+            return report.applied_ns.count() > 0 ? static_cast<double>(report.applied_ns.percentile(p)) / 1e3 : 0.0;
+        };
+        std::printf("summary: complete=%d verify=%s applied=%zu requests=%zu refused=%zu failed=%zu recovered=%zu "
+                    "snapshots=%zu stale=%zu skipped=%zu kernel_drops=%llu p50_us=%.1f p99_us=%.1f p999_us=%.1f "
+                    "max_us=%.1f elapsed_s=%.3f\n",
+                    report.complete ? 1 : 0, !feed ? "none" : (v.ok() ? "pass" : "fail"), report.applied(), requests,
+                    refused, failed, recovered, loaded, stale, skipped,
+                    static_cast<unsigned long long>(report.kernel_drops[0] + report.kernel_drops[1]), us(50), us(99),
+                    us(99.9), us(100), static_cast<double>(report.elapsed_ns) / 1e9);
         return ok ? 0 : 1;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "mtbt_receiver: %s\n", e.what());
