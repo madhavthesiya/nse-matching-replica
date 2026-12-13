@@ -8,7 +8,7 @@ prices?
 
 > **Status:** Stages 1 (matching engine), 2 (replicating NSE) and 3 (speed: 2.2× faster, zero heap
 > allocations in the hot path) complete. Stage 4 (the engine's output published as NSE's
-> MTBT feed over UDP multicast, with recovery) is complete except its quiet-machine latency runs.
+> MTBT feed over UDP multicast, with recovery) complete: tagged `v1.0`.
 > Every number in this README comes from a committed file in `results/`.
 
 ## What this project does
@@ -252,7 +252,7 @@ feed file after **every message** (all 281,825 states), and then instrument by i
   - 5% drops, bursts of 16, duplicates and reordering on *both* lines;
   - a receiver that joins 2 s late and starts from snapshots;
   - both lines losing 1% with recovery switched off: it stops at the first gap it cannot fill, with nothing applied wrongly.
-- [results/stage4-loss-sweep.txt](results/stage4-loss-sweep.txt): **54 of 54 runs** complete and verified, from 0 to 50% loss per line (independently on each line, plus duplicates and reordering), at 100K messages a second, 3 seeds each.
+- [results/stage4-loss-sweep.txt](results/stage4-loss-sweep.txt): **54 of 54 runs** complete and verified, from 0 to 50% loss per line (independently on each line, plus duplicates and reordering), at 100K messages a second with the sender on schedule in every run, 3 seeds each.
 
 **Where it breaks.** On this sample, completion never fails: the whole feed fits in one
 recovery request. Latency breaks, between 1% and 5% loss per line
@@ -260,16 +260,36 @@ recovery request. Latency breaks, between 1% and 5% loss per line
 
 | loss per line | recovery | median send → applied | p99 | resent |
 | --- | --- | --- | --- | --- |
-| 1% | ticks | 5.1 µs | 3.1 ms | 0.1% of the feed |
-| 5% | ticks | 9.6 ms | 432 ms | 51% |
-| 50% | ticks | 327 ms | 2.11 s | 99.5% |
-| 50% | ticks + snapshots | 36.7 ms | 780 ms | 54% |
+| 1% | ticks | 4.4 µs | 3.8 ms | 0.1% of the feed |
+| 5% | ticks | 8.5 ms | 671 ms | 54.7% |
+| 5% | ticks + snapshots | 6.4 ms | 176 ms | 39.3% |
+| 50% | ticks | 314.6 ms | 2.08 s | 99.5% |
+| 50% | ticks + snapshots | 14.4 ms | 696 ms | 40.4% |
 
 The arithmetic explains it. Messages lost on both lines open holes at p² × 100,000 a
 second, and the 10 ms rule allows about 100 requests a second. The two meet near 3.2%:
 above it, the receiver must ask for wide spans and gets most of them back as duplicates.
-(These sweep latencies come from a shared laptop. The point is the shape, not the
-microseconds.)
+Medians of 3 seeds, with heavy apps closed.
+
+**Latency, and what each way of reading the sockets costs**
+([docs/network.md](docs/network.md#results-quiet-machine),
+[results/stage4-latency-2026-12-13-1bdedf416359.txt](results/stage4-latency-2026-12-13-1bdedf416359.txt)).
+One-way, from the moment a packet left the sender to the moment its message was applied to the
+book, over loopback on this laptop. The real feed at a steady 25K messages a second, medians of
+3 repetitions in rotated order, all 84 runs verified message by message:
+
+| receiver | median | p99 | CPU used |
+| --- | --- | --- | --- |
+| Version A (one thread), busy-polling | **4.0 µs** | 70.7 µs | 1.06 cores |
+| Version A, blocking in `epoll_wait` | 33.3 µs | 92.2 µs | 0.29 cores |
+| Version B (two threads + SPSC ring), busy-polling | 5.8 µs | 64.5 µs | 2.18 cores |
+| Version B, blocking | 30.0 µs | 124.9 µs | 1.30 cores |
+
+- **The noise floor:** the same configuration measured twice per repetition differed by 0.4 µs (9%) at the median and 17% at p99.
+- **Busy-polling buys about 29 µs** of median for three quarters of a core: with a packet every 40 µs, a blocking receiver wakes up for nearly every message.
+- **`recvmmsg`** (up to 32 datagrams per system call) did not lower the median at these rates; packets rarely queue. It halves the system calls of a blocking receiver (0.91 per datagram against 1.91).
+- **Version B** costs 1.8 µs at the median when nothing is lost, and its value is under loss: in the heavy-loss scenario it dropped nothing in the kernel where Version A dropped 435.
+- **At full speed, the sender is the limit** (106–127K packets per line per second over loopback). The only kernel drops in 18 full-speed runs were 88 packets in one run with the default 212,992-byte buffer cap; with a 32 MB cap, none.
 
 **Tested like the engine.** Every part has unit tests, and the feed runs end to end over
 loopback multicast in CI. The SPSC ring and Version B also run under ThreadSanitizer.
