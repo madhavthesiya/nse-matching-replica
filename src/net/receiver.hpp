@@ -1,0 +1,110 @@
+#pragma once
+
+// The feed receiver, Version A (Stage 4): one thread does everything. It joins both lines
+// of every stream, busy-polls the sockets without blocking, puts each stream's packets back
+// in order (net/sequencer.hpp: the first copy of each message wins, the other line's copy
+// is dropped as a duplicate) and applies them to a BookBuilder, the receiver's book.
+//
+// It can record each stream's book hash after every message it applies, so a run can be
+// checked message by message against the feed file (net/verify.hpp). With a send-time
+// table it measures one-way latency: from the sender taking a packet off its schedule to
+// the receiver having applied it to the book.
+//
+// Version A has no recovery: a message lost on BOTH lines leaves its stream stuck at the
+// gap (counted and reported). Tick recovery and snapshots come in PRs 4.4 and 4.5.
+
+#include "feed/book_builder.hpp"
+#include "mtbt/messages.hpp"
+#include "net/send_times.hpp"
+#include "net/sequencer.hpp"
+#include "net/udp.hpp"
+#include "timing/histogram.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace nse::net {
+
+struct ReceiverConfig {
+    FeedAddresses addresses;
+    std::vector<std::int16_t> stream_of_token; // from the contract master; index 0 unused
+    bool line_a = true;
+    bool line_b = true;
+    int rcvbuf = 8 << 20;                       // requested; the kernel caps it at net.core.rmem_max
+    std::size_t ring = 1 << 16;                 // sequencer capacity per stream
+    std::int64_t idle_exit = 1'000'000'000;     // ns without a packet, after the first, before giving up
+    std::int64_t start_timeout = 30'000'000'000; // ns to wait for the first packet
+    // When set (index 0 unused): stop as soon as every stream has applied this far.
+    std::vector<std::int32_t> expect_last_seq;
+    bool record_states = false;                 // keep each stream's hash after every message
+    std::string send_times;                     // the sender's send-time table; empty: no latency
+};
+
+struct StreamReport {
+    SequencerCounters sequencer;
+    std::int32_t applied_through = 0; // the last seq applied (all before it were applied too)
+    std::int32_t highest_known = 0;   // from data or heartbeats
+    std::size_t heartbeats = 0;
+    std::size_t gaps = 0;             // times a gap opened
+    std::int64_t gap_ns_max = 0;      // the longest a gap stayed open
+    std::int64_t gap_ns_total = 0;
+    bool gap_open = false;            // still open at the end: lost on both lines
+    std::vector<std::uint64_t> states; // states[seq - 1]: the stream's hash after message seq
+};
+
+struct ReceiverReport {
+    feed::BookCounters book;
+    std::vector<StreamReport> streams; // index 0 unused
+    std::size_t datagrams[2] = {0, 0}; // per line, everything received
+    std::size_t decode_errors = 0;
+    std::size_t wrong_stream = 0;      // a packet whose header names another stream
+    std::size_t unexpected = 0;        // decodable but not a feed message (a TCP response)
+    std::uint64_t kernel_drops[2] = {0, 0};
+    int rcvbuf_granted = 0;
+    timing::Histogram first_copy_ns;   // send -> first copy received (either line)
+    timing::Histogram applied_ns;      // send -> applied to the book
+    std::size_t latency_unknown = 0;   // applied, but the send time was not in the table
+    std::int64_t elapsed_ns = 0;       // first packet to last
+    bool started = false;              // anything arrived
+    bool complete = false;             // no stream stuck, and every expected seq applied
+
+    std::size_t applied() const;
+};
+
+class Receiver {
+public:
+    explicit Receiver(ReceiverConfig config); // opens and joins the sockets
+    Receiver(const Receiver&) = delete;
+    Receiver& operator=(const Receiver&) = delete;
+
+    // Receives until done (expected seqs reached), idle, or the start timeout. Call once.
+    ReceiverReport run();
+
+    const feed::BookBuilder& book() const noexcept { return book_; }
+
+private:
+    struct Socket {
+        Fd fd;
+        Line line;
+        std::int16_t stream;
+    };
+
+    void handle(const Socket& socket, std::span<const std::byte> bytes);
+    void apply(std::int16_t stream, const mtbt::Packet& packet);
+    void apply_held(std::int16_t stream, std::span<const std::byte> packet);
+    bool all_done() const noexcept;
+
+    ReceiverConfig config_;
+    feed::BookBuilder book_;
+    std::vector<Socket> sockets_;
+    std::vector<StreamSequencer> sequencers_; // index 0 unused (a 2-slot placeholder)
+    std::vector<std::int64_t> gap_opened_at_;
+    SendTimes send_times_;
+    int send_times_attempts_ = 0;
+    ReceiverReport report_;
+};
+
+} // namespace nse::net

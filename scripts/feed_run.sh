@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Stage 4 UDP run: sends the sample's MTBT feed over loopback multicast (apps/mtbt_sender) to
+# a receiver (apps/mtbt_receiver, Version A) and checks the receiver's book after every
+# message against the feed file. Writes results/stage4-udp-run.txt.
+#
+# Needs the feed from scripts/encoder_check.sh in $FEED_DIR (default ~/scratch/feed).
+# Scenarios:
+#   1 lossless                       must complete, every state equal
+#   2 line A faulty, line B clean    must complete: B repairs every loss on A
+#   3 line A silent, line B clean    must complete from B alone
+#   4 both lines lose 1%             must NOT complete (Version A has no recovery yet), and
+#                                    what it did apply must still be right (0 mismatches)
+#   5 lossless at full speed         reported only: on a busy laptop with the default
+#                                    receive buffer, the kernel may drop packets
+# The machine info (with git_dirty) is taken before anything is written.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cmake --preset release >/dev/null
+cmake --build --preset release -j >/dev/null
+
+feed_dir=${FEED_DIR:-$HOME/scratch/feed}
+feed="$feed_dir/feed.mtbt"
+master="$feed_dir/cm_contract_stream_info.csv"
+if [[ ! -f $feed || ! -f $master ]]; then
+  echo "no feed in $feed_dir: run scripts/encoder_check.sh first" >&2
+  exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+scripts/machine_info.sh >"$tmp/machine.json"
+sha=$(git rev-parse --short=12 HEAD)
+rx=./build/release/apps/mtbt_receiver
+tx=./build/release/apps/mtbt_sender
+failed=0
+
+# run NAME EXPECT RECEIVER_ARGS -- SENDER_ARGS; EXPECT is pass, stuck or report.
+run() {
+  local name=$1 expect=$2
+  shift 2
+  local rx_args=() tx_args=()
+  while [[ $1 != -- ]]; do rx_args+=("$1"); shift; done
+  shift
+  tx_args=("$@")
+  local out="$tmp/rx.txt"
+  "$rx" --master "$master" --verify "$feed" "${rx_args[@]}" >"$out" 2>&1 &
+  local pid=$!
+  for _ in $(seq 100); do grep -q listening "$out" && break; sleep 0.05; done
+  echo "### $name"
+  echo "\$ mtbt_sender ${tx_args[*]}"
+  "$tx" --feed "$feed" "${tx_args[@]}"
+  local status=0
+  wait "$pid" || status=$?
+  echo "\$ mtbt_receiver --verify feed.mtbt ${rx_args[*]}"
+  cat "$out"
+  local verdict
+  case $expect in
+    pass) [[ $status == 0 ]] && verdict=PASS || verdict=FAIL ;;
+    stuck) [[ $status != 0 ]] && grep -q "STUCK" "$out" && grep -q " 0 mismatched" "$out" &&
+             verdict="PASS (stuck as expected, nothing applied wrongly)" || verdict=FAIL ;;
+    report) verdict="REPORTED (exit $status; not a pass/fail check)" ;;
+  esac
+  [[ $verdict == FAIL ]] && failed=1
+  echo "scenario: $verdict"
+  echo
+}
+
+{
+  echo "# Stage 4 UDP run: scripts/feed_run.sh (derived counts only; no raw NSE records)"
+  echo "# Build: release preset. Feed: mtbt_encode output on NSE's 10 Apr 2024 CM sample."
+  echo "# Commit: $sha"
+  echo "# Loopback multicast on a shared laptop (WSL2). Latencies here are NOT a quiet-machine"
+  echo "# measurement: they include scheduler noise. PR 4.8 does the controlled runs."
+  echo
+  echo "## Machine"
+  cat "$tmp/machine.json"
+  echo "net.core.rmem_max = $(cat /proc/sys/net/core/rmem_max)"
+  echo
+  run "1 lossless, 100k msgs/s" pass -- --pace rate:100000
+  run "2 line A faulty (5% drop, bursts of 16, 2% dup, 2% reorder), line B clean" pass -- \
+    --pace rate:100000 --faults-a drop=0.05,burst=0.002x16,dup=0.02,reorder=0.02x4,seed=7
+  run "3 line A silent, line B clean" pass -- --pace rate:100000 --faults-a drop=1
+  run "4 both lines lose 1% (independently)" stuck --idle-ms 1000 -- \
+    --pace rate:100000 --faults-a drop=0.01,seed=1 --faults-b drop=0.01,seed=2
+  run "5 lossless, full speed" report -- --pace max
+  if [[ $failed == 0 ]]; then echo "ALL SCENARIOS PASS"; else echo "SOME SCENARIOS FAILED"; fi
+} >"$tmp/stage4-udp-run.txt"
+cp "$tmp/stage4-udp-run.txt" results/
+grep -h '"git_dirty"' "$tmp/machine.json"
+grep -E "^(### |scenario:|ALL|SOME)" results/stage4-udp-run.txt
+exit "$failed"

@@ -26,8 +26,10 @@ add_executable(unit_tests
   unit/test_mtbt_codec.cpp
   unit/test_mtbt_master.cpp
   unit/test_book_builder.cpp
-  unit/test_feed_builder.cpp)
-target_link_libraries(unit_tests PRIVATE nse_testkit nse_data nse_replay nse_timing nse_mtbt nse_feed Catch2::Catch2WithMain nse_warnings)
+  unit/test_feed_builder.cpp
+  unit/test_net_parts.cpp
+  unit/test_net_loopback.cpp)
+target_link_libraries(unit_tests PRIVATE nse_testkit nse_data nse_replay nse_timing nse_mtbt nse_feed nse_net Catch2::Catch2WithMain nse_warnings)
 
 include(Catch)
 catch_discover_tests(unit_tests)
