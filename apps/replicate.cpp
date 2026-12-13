@@ -1,14 +1,15 @@
 // replicate: replays the NSE sample day.
 //
 //   replicate --mode O|A|M [--data-dir DIR] [--without RULE]...
-//   replicate --segment fo --mode O [--data-dir DIR]
+//   replicate --segment fo --mode O|M [--data-dir DIR] [--without RULE]...
 //   replicate --report DIR [--machine FILE] [--data-dir DIR]
 //
 // --segment picks the cash market (cm, the default) or the F&O sample (fo). F&O has no
-// pre-open, so no Mode A; its Mode M and report come in later PRs (Stage-5 plan).
+// pre-open, so no Mode A; its report comes in a later PR (Stage-5 plan, 5.5).
 // DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
 // inferred rules, to show what it is worth: self-trade, market-protection or
-// market-protection-min (the minimum absolute band only).
+// market-protection-min (the minimum absolute band only). --with fo-market-protection
+// applies CM's market price band to F&O too, to show the sample has no such F&O band.
 //
 // --report runs all three modes and writes DIR/replication.json (every difference
 // classified, plan section 10.5) and the golden files in DIR/golden/. FILE, if given,
@@ -43,9 +44,10 @@ namespace {
 int usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s --mode O|A|M [--data-dir DIR] [--without RULE]...\n"
-                 "       %s --segment fo --mode O [--data-dir DIR]\n"
+                 "       %s --segment fo --mode O|M [--data-dir DIR] [--without RULE]...\n"
                  "       %s --report DIR [--machine FILE] [--data-dir DIR]\n"
-                 "  RULE (Mode M): self-trade, market-protection, market-protection-min\n",
+                 "  RULE (Mode M): self-trade, market-protection, market-protection-min\n"
+                 "  F&O Mode M also takes --with fo-market-protection\n",
                  argv0, argv0, argv0);
     return 2;
 }
@@ -203,11 +205,16 @@ double pct(std::size_t part, std::size_t whole) {
     return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole);
 }
 
-void print_matching(const replay::MatchingReport& r, const replay::MatchingRules& rules, double ms) {
+void print_matching(const replay::MatchingReport& r, const replay::MatchingRules& rules, Segment segment,
+                    double ms) {
+    const bool fo = segment == Segment::Fo;
     std::printf("Mode M (matching replay): our engine decides every regular-market trade\n");
+    std::printf("segment: %s\n", fo ? "F&O (books start empty at 09:15, no pre-open)" : "CM");
     std::printf("replay time: %.0f ms (includes the lockstep oracle)\n", ms);
     std::printf("rules: self-trade prevention %s; market price protection ", rules.self_trade_prevention ? "on" : "off");
-    if (rules.market_protection_pct > 0) {
+    if (fo && !rules.market_protection_fo) {
+        std::printf("off (F&O shows none)\n");
+    } else if (rules.market_protection_pct > 0) {
         std::printf("%lld%%, at least %lld paise\n", static_cast<long long>(rules.market_protection_pct),
                     static_cast<long long>(rules.market_protection_min));
     } else {
@@ -222,6 +229,17 @@ void print_matching(const replay::MatchingReport& r, const replay::MatchingRules
                 pct(r.trades_matched, r.nse_trades));
     line("instruments with NSE trades", r.instruments_traded);
     line("  never diverged", r.instruments_never_diverged);
+
+    std::printf("\n== Trades by kind (NSE, matched before divergence, matched with re-sync)\n");
+    for (std::size_t k = 0; k < r.nse_trades_by_kind.size(); ++k) {
+        std::printf("  %-48s %6zu %8zu %8zu\n", replay::to_string(static_cast<replay::TradeKind>(k)),
+                    r.nse_trades_by_kind[k], r.trades_matched_before_divergence_by_kind[k],
+                    r.trades_matched_by_kind[k]);
+    }
+    if (fo) {
+        line("multi-leg leg entries (each sent as an IOC order)", r.multi_leg_events);
+        line("spread-order records (kept out of the books)", r.spread_events);
+    }
 
     std::printf("\n== Events\n");
     line("order events replayed", r.events);
@@ -299,7 +317,7 @@ int main(int argc, char** argv) {
     fs::path machine_file;
     Segment segment = Segment::Cm;
     replay::MatchingRules rules;
-    bool without_given = false;
+    bool rule_switch = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
@@ -317,7 +335,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--machine" && i + 1 < argc) {
             machine_file = argv[++i];
         } else if (arg == "--without" && i + 1 < argc) {
-            without_given = true;
+            rule_switch = true;
             const std::string rule = argv[++i];
             if (rule == "self-trade") {
                 rules.self_trade_prevention = false;
@@ -328,6 +346,10 @@ int main(int argc, char** argv) {
             } else {
                 return usage(argv[0]);
             }
+        } else if (arg == "--with" && i + 1 < argc && std::string(argv[i + 1]) == "fo-market-protection") {
+            ++i;
+            rule_switch = true;
+            rules.market_protection_fo = true;
         } else {
             return usage(argv[0]);
         }
@@ -335,8 +357,14 @@ int main(int argc, char** argv) {
     if (report_dir.empty() ? mode != "O" && mode != "A" && mode != "M" : !mode.empty()) {
         return usage(argv[0]);
     }
-    if (segment == Segment::Fo && (mode != "O" || without_given)) {
-        return usage(argv[0]); // F&O: Mode O only, for now
+    if (segment == Segment::Fo && mode != "O" && mode != "M") {
+        return usage(argv[0]); // F&O: no pre-open, so no Mode A; its report comes in PR 5.5
+    }
+    if (segment == Segment::Fo && rule_switch && mode != "M") {
+        return usage(argv[0]);
+    }
+    if (rules.market_protection_fo && segment != Segment::Fo) {
+        return usage(argv[0]);
     }
 
     try {
@@ -351,7 +379,7 @@ int main(int argc, char** argv) {
         if (mode == "M") {
             const replay::MatchingReport report = replay::run_matching(day, bhav, rules);
             const auto t1 = std::chrono::steady_clock::now();
-            print_matching(report, rules, std::chrono::duration<double, std::milli>(t1 - t0).count());
+            print_matching(report, rules, segment, std::chrono::duration<double, std::milli>(t1 - t0).count());
             return report.oracle.s2_failures() == 0 ? 0 : 1;
         }
         if (mode == "A") {

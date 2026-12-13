@@ -531,6 +531,67 @@ int run_fo_stats(const fs::path& data_dir) {
                 gap1, gap2_20, gap_more);
 
     // ------------------------------------------------------------------
+    // CM's band is 3% of the last traded price, at least 50 paise
+    // (docs/rules/market-price-protection.md). How far past the last price did F&O market
+    // orders trade? The last price is the contract's previous trade in the file.
+    heading("Market orders: worst fill vs the last traded price (plain market entries)");
+    std::size_t market_entries = 0, market_filled = 0, market_no_ltp = 0, market_past_cm_band = 0;
+    Price worst_paise = 0;
+    std::int64_t worst_bp = 0; // basis points, truncated
+    const OrderEvent* worst_order = nullptr;
+    Price worst_ltp = 0, worst_price = 0;
+    for (const OrderEvent& o : day.orders) {
+        if (o.activity != Activity::Entry || !o.market || o.stop_loss ||
+            o.combination != Combination::None) {
+            continue;
+        }
+        ++market_entries;
+        Price ltp = 0;
+        Price worst = 0;
+        Qty filled = 0;
+        for (const TradeEvent* t : window) {
+            if (t->symbol != o.symbol) {
+                continue;
+            }
+            const bool mine = t->buy_id == o.order_id || t->sell_id == o.order_id;
+            if (mine && t->time >= o.time) {
+                worst = filled == 0 ? t->price
+                        : o.side == Side::Buy ? std::max(worst, t->price)
+                                              : std::min(worst, t->price);
+                filled += t->qty;
+            } else if (filled == 0) {
+                ltp = t->price; // trades before the order's first fill
+            }
+        }
+        market_filled += filled == o.qty;
+        if (filled == 0 || ltp == 0) {
+            market_no_ltp += filled != 0;
+            continue;
+        }
+        const Price past = o.side == Side::Buy ? worst - ltp : ltp - worst;
+        const std::int64_t bp = past * 10'000 / ltp;
+        market_past_cm_band += past > std::max<Price>(ltp * 3 / 100, 50);
+        if (bp > worst_bp) {
+            worst_bp = bp;
+            worst_paise = past;
+            worst_order = &o;
+            worst_ltp = ltp;
+            worst_price = worst;
+        }
+    }
+    std::printf("market entries: %zu; filled completely: %zu; first fill with no earlier trade in "
+                "the contract: %zu; worst fill past CM's band (3%%, at least 50 paise): %zu\n",
+                market_entries, market_filled, market_no_ltp, market_past_cm_band);
+    if (worst_order != nullptr) {
+        std::printf("furthest past the last price: %lld paise, %lld.%02lld%% (truncated): %s %s, "
+                    "last price %lld, worst fill %lld\n",
+                    static_cast<long long>(worst_paise), static_cast<long long>(worst_bp / 100),
+                    static_cast<long long>(worst_bp % 100), day.instruments.name(worst_order->symbol).c_str(),
+                    worst_order->side == Side::Buy ? "buy" : "sell", static_cast<long long>(worst_ltp),
+                    static_cast<long long>(worst_price));
+    }
+
+    // ------------------------------------------------------------------
     heading("Tick size (gcd of plain limit prices and trade prices per contract)");
     std::vector<Price> price_gcd(day.contracts.size(), 0);
     for (const OrderEvent& o : day.orders) {

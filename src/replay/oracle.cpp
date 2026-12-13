@@ -77,20 +77,6 @@ enum class Park : std::uint8_t {
     Spread, // an F&O spread-order leg: never in the regular books
 };
 
-// One order in one book. CM orders have one instrument for life; an F&O multi-leg or
-// spread order has one key per leg.
-struct OrderKey {
-    OrderId id = 0;
-    SymbolId symbol = 0;
-    friend bool operator==(const OrderKey&, const OrderKey&) = default;
-};
-
-struct OrderKeyHash {
-    std::size_t operator()(const OrderKey& k) const noexcept {
-        return std::hash<std::uint64_t>{}(k.id * 0x9E3779B97F4A7C15ULL ^ k.symbol);
-    }
-};
-
 struct OrderState {
     SymbolId symbol = 0;
     Side side = Side::Buy;

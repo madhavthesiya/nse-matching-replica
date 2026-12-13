@@ -9,6 +9,15 @@
 // instrument is replaced by NSE's, so one unknown rule doesn't poison every later trade.
 // Two headline numbers come out: trades matched before each instrument's first divergence,
 // and trades matched with re-sync.
+//
+// F&O (day.segment == Fo): the books start empty at 09:15 and there is no bhavcopy. The
+// NSE adapter differs from CM's in four places: an order is named by (order number,
+// contract), because every leg of a multi-leg order carries the order's number; the
+// disclosed-quantity field is ignored (docs/rules/disclosed-quantity.md); spread orders
+// stay out of the books, as in Mode O; market orders get no price band
+// (docs/rules/market-price-protection.md). Each leg of a 2-leg or 3-leg order is submitted
+// as its own IOC order; what NSE does across the legs (PR 5.4) shows up as the MultiLeg
+// difference class.
 
 #include "nse/day.hpp"
 #include "matching/api.hpp"
@@ -27,6 +36,7 @@ enum class MismatchClass : std::uint8_t {
     SelfTrade,        // NSE prevented a self-trade (the oracle saw it): known exception
     SelfTradeIncoming, // NSE stopped an IOC at orders that stay in the book: self-trade
                        // prevention cancelling the incoming order (inferred, no client IDs)
+    MultiLeg,         // F&O: the event is a leg of a 2-leg or 3-leg order
     StopLoss,         // the event is a stop-loss entry, trigger or modify
     DisclosedQty,     // an order involved shows less than its full quantity (iceberg)
     MarketOrder,      // the event is a market order
@@ -39,11 +49,12 @@ enum class MismatchClass : std::uint8_t {
 const char* to_string(MismatchClass c);
 
 // The kind of orders an NSE trade involves. S5 asks for 100% on plain trades, and for
-// trades with icebergs or stop-loss orders to be reported separately.
+// trades with icebergs, stop-loss or multi-leg orders to be reported separately.
 enum class TradeKind : std::uint8_t {
     Plain,    // only plain limit, market and IOC orders
     Iceberg,  // either side shows less than its full quantity (first, if both apply)
     StopLoss, // either side is a stop-loss order
+    MultiLeg, // F&O: either side is a leg of a 2-leg or 3-leg order
     Count
 };
 const char* to_string(TradeKind k);
@@ -98,6 +109,8 @@ struct MatchingReport {
     std::size_t market_orders_protected = 0; // market orders sent with a price-protection limit
     std::size_t market_remainders_rested = 0; // market day remainders left resting (no counter orders)
     std::size_t resync_bad_slices = 0;  // oracle slices the engine refused on re-sync (should be 0)
+    std::size_t multi_leg_events = 0;   // F&O: leg entry records, each submitted as an IOC order
+    std::size_t spread_events = 0;      // F&O: spread-order records, kept out of the books
 
     // Engine-bug signals (S6): each must be 0.
     std::size_t engine_rejections = 0;  // commands built from NSE's events that our engine refused
@@ -121,6 +134,10 @@ struct MatchingRules {
     // ...but never less than this many paise from it (NSE: "subject to a minimum absolute
     // value"; the sample only bounds it to 35..185 paise).
     Price market_protection_min = 50;
+    // Apply that CM band to F&O market orders too. Off: F&O options traded up to 21.67%
+    // past the last price, and no F&O market order was stopped early, so the sample shows
+    // no F&O band (docs/rules/market-price-protection.md).
+    bool market_protection_fo = false;
 };
 
 // One call Mode M made into an engine book, in order: replaying the log on fresh books

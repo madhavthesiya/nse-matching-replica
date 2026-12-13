@@ -2,7 +2,7 @@
 # Regenerates every replication result in results/ from the data that
 # scripts/fetch_data.sh downloaded:
 #   results/oracle-mode-o.txt, auction-mode-a.txt, matching-mode-m.txt   (readable)
-#   results/fo-oracle-mode-o.txt                                         (F&O sample, Mode O)
+#   results/fo-oracle-mode-o.txt, fo-matching-mode-m.txt                 (F&O sample)
 #   results/replication-<date>-<sha>.json                                (every difference classified)
 #   results/python-check.txt     (tools/python_check against NSE and this run's golden files)
 # The machine info (with git_dirty) is taken before anything is written, and the files are
@@ -18,7 +18,8 @@ scripts/machine_info.sh >"$tmp/machine.json"
 sha=$(git rev-parse --short=12 HEAD)
 date=$(date -u +%Y-%m-%d)
 
-for run in "cm O oracle-mode-o" "cm A auction-mode-a" "cm M matching-mode-m" "fo O fo-oracle-mode-o"; do
+for run in "cm O oracle-mode-o" "cm A auction-mode-a" "cm M matching-mode-m" "fo O fo-oracle-mode-o" \
+           "fo M fo-matching-mode-m"; do
   read -r segment mode name <<<"$run"
   if [ "$segment" = fo ]; then
     data="NSE public F&O sample (10 Apr 2024, one of NSE's split files)"
@@ -48,4 +49,4 @@ done
 cp "$tmp"/*.txt results/
 cp "$tmp/report/replication.json" "results/replication-$date-$sha.json"
 grep -h '"git_dirty"' "$tmp/machine.json"
-echo "wrote results/{oracle-mode-o,auction-mode-a,matching-mode-m,fo-oracle-mode-o,python-check}.txt and results/replication-$date-$sha.json"
+echo "wrote results/{oracle-mode-o,auction-mode-a,matching-mode-m,fo-oracle-mode-o,fo-matching-mode-m,python-check}.txt and results/replication-$date-$sha.json"

@@ -17,6 +17,7 @@ const char* to_string(MismatchClass c) {
     switch (c) {
     case MismatchClass::SelfTrade: return "self-trade prevention (known exception)";
     case MismatchClass::SelfTradeIncoming: return "self-trade, incoming cancelled (inferred)";
+    case MismatchClass::MultiLeg: return "multi-leg order leg (all-or-none: PR 5.4)";
     case MismatchClass::StopLoss: return "stop-loss order";
     case MismatchClass::DisclosedQty: return "disclosed quantity (iceberg) involved";
     case MismatchClass::MarketOrder: return "market order";
@@ -34,6 +35,7 @@ const char* to_string(TradeKind k) {
     case TradeKind::Plain: return "plain limit, market and IOC orders only";
     case TradeKind::Iceberg: return "involves an iceberg";
     case TradeKind::StopLoss: return "involves a stop-loss order";
+    case TradeKind::MultiLeg: return "involves a multi-leg order";
     case TradeKind::Count: break;
     }
     return "?";
@@ -110,16 +112,26 @@ class MatchingReplay {
 public:
     MatchingReplay(const Day& day, const std::vector<BhavRow>& bhav, const MatchingRules& rules,
                    std::vector<EngineCommand>* log)
-        : day_(day), rules_(rules), oracle_(day, bhav), ticks_(infer_tick_sizes(day)), log_(log) {
+        : day_(day), rules_(rules), fo_(day.segment == Segment::Fo), oracle_(day, bhav),
+          ticks_(infer_tick_sizes(day)), log_(log) {
         for (const OrderEvent& o : day.orders) {
-            if (o.disclosed > 0 && o.disclosed < o.qty) {
-                iceberg_.insert(o.order_id);
+            const OrderKey key{o.order_id, o.symbol};
+            if (disclosed(o) > 0 && disclosed(o) < o.qty) {
+                iceberg_.insert(key);
             }
             if (o.stop_loss) {
-                stop_loss_.insert(o.order_id);
+                stop_loss_.insert(key);
             }
             if (o.session == Session::Regular && o.activity == Activity::Cancel) {
-                cancel_time_.emplace(o.order_id, o.time);
+                cancel_time_.emplace(key, o.time);
+            }
+            // An F&O order's kind comes from its entry record: some 3-leg cancels carry
+            // '*' (docs/data-format.md).
+            if (o.activity == Activity::Entry && o.combination == Combination::Spread) {
+                spread_.insert(key);
+            } else if (o.activity == Activity::Entry && (o.combination == Combination::TwoLeg ||
+                                                         o.combination == Combination::ThreeLeg)) {
+                multi_leg_.insert(key);
             }
         }
         // Last traded price lookups: every NSE trade by instrument and time, and the
@@ -139,6 +151,10 @@ public:
             }
         }
     }
+
+    // The NSE adapter's reading of the disclosed-quantity field: an iceberg slice in CM; in
+    // F&O it is 0 or the whole quantity, never a slice (docs/rules/disclosed-quantity.md).
+    Qty disclosed(const OrderEvent& e) const { return fo_ ? 0 : e.disclosed; }
 
     MatchingReport run() {
         oracle_.open();
@@ -209,7 +225,7 @@ private:
     std::vector<RestingOrder> nse_book(SymbolId s) const {
         std::vector<RestingOrder> b = oracle_.book(s).snapshot();
         if (!self_trade_pending_.empty()) {
-            std::erase_if(b, [&](const RestingOrder& o) { return self_trade_pending_.contains(o.id); });
+            std::erase_if(b, [&](const RestingOrder& o) { return self_trade_pending_.contains({o.id, s}); });
         }
         return b;
     }
@@ -221,7 +237,9 @@ private:
     // cancel record is the only evidence available: the files carry no client IDs.
     void prevent_self_trades(OrderBook& book, OrderId id, Side side, bool market, Price price, Qty qty,
                              Jiffies time, const std::unordered_set<OrderId>& nse_parties) {
-        if (!rules_.self_trade_prevention) {
+        // A multi-leg leg stopped early is all-or-none's doing, not a self-trade (Mode O
+        // counts those legs apart too).
+        if (!rules_.self_trade_prevention || current_leg_) {
             return;
         }
         std::vector<OrderId> removed;
@@ -236,7 +254,7 @@ private:
             if (!crosses) {
                 continue; // snapshot is best-first per side, but both sides are listed
             }
-            const auto c = cancel_time_.find(o.id);
+            const auto c = cancel_time_.find({o.id, current_symbol_});
             if (c != cancel_time_.end() && c->second >= time && c->second <= time + kSelfTradeWindow &&
                 !nse_parties.contains(o.id)) {
                 removed.push_back(o.id);
@@ -251,7 +269,7 @@ private:
         for (const OrderId r : removed) {
             book.remove_resting(r);
             log({.op = EngineCommand::Op::RemoveResting, .symbol = current_symbol_, .id = r});
-            self_trade_pending_.insert(r);
+            self_trade_pending_.insert({r, current_symbol_});
             ++r_.self_trade_removed;
         }
         r_.self_trade_events += !removed.empty();
@@ -305,8 +323,9 @@ private:
     void submit(OrderBook& book, OrderId id, Side side, bool market, bool ioc, Price price, Qty qty,
                 Qty disclosed) {
         OrderType type = market ? OrderType::Market : ioc ? OrderType::Ioc : OrderType::Limit;
-        const bool market_day = market && !ioc && rules_.market_protection_pct > 0;
-        if (market && rules_.market_protection_pct > 0) {
+        const bool band = rules_.market_protection_pct > 0 && (!fo_ || rules_.market_protection_fo);
+        const bool market_day = market && !ioc && band;
+        if (market && band) {
             // Trades up to the protection limit; what is left is cancelled, as for an IOC.
             type = OrderType::Ioc;
             price = protection_limit(current_symbol_, side);
@@ -331,6 +350,7 @@ private:
     void event(std::size_t index) {
         const OrderEvent& e = day_.orders[index];
         const SymbolId s = e.symbol;
+        const OrderKey key{e.order_id, s};
         OrderBook& book = *books_[s];
         const std::vector<std::size_t>& theirs_idx = oracle_.trades_of(index);
 
@@ -338,7 +358,7 @@ private:
         bool dropped = false;
         for (const std::size_t k : theirs_idx) {
             for (const OrderId party : {day_.trades[k].buy_id, day_.trades[k].sell_id}) {
-                if (party != e.order_id && !book.contains(party) && !parked_.contains(party)) {
+                if (party != e.order_id && !book.contains(party) && !parked_.contains({party, s})) {
                     dropped = true;
                 }
             }
@@ -348,65 +368,73 @@ private:
         recorder_.rejected.clear();
         now_ = e.time;
         current_symbol_ = s;
+        current_leg_ = multi_leg_.contains(key);
         nse_parties_.clear();
         for (const std::size_t k : theirs_idx) {
             nse_parties_.insert(day_.trades[k].buy_id);
             nse_parties_.insert(day_.trades[k].sell_id);
         }
+        const Qty dq = disclosed(e);
         bool stop_loss = e.stop_loss;
-        switch (e.activity) {
-        case Activity::Entry:
-            if (const auto it = parked_.find(e.order_id); it != parked_.end()) {
-                // The repeated entry record: the stop-loss triggered (docs/rules/stop-loss-trigger.md).
-                const ParkedStop p = it->second;
-                parked_.erase(it);
-                stop_loss = true;
-                submit(book, e.order_id, p.side, p.market, p.ioc, p.price, p.qty, p.disclosed);
-            } else if (e.stop_loss) {
-                parked_[e.order_id] = ParkedStop{e.side, e.price, e.qty, e.market, e.ioc, e.disclosed};
-            } else {
-                submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, e.disclosed);
-            }
-            break;
-        case Activity::Modify:
-            if (book.contains(e.order_id)) {
-                if (e.market || e.price == 0) {
+        if (spread_.contains(key)) {
+            // NSE matches spread orders in a separate spread book (docs/data-format.md).
+            ++r_.spread_events;
+        } else {
+            r_.multi_leg_events += current_leg_ && e.activity == Activity::Entry;
+            switch (e.activity) {
+            case Activity::Entry:
+                if (const auto it = parked_.find(key); it != parked_.end()) {
+                    // The repeated entry record: the stop-loss triggered (docs/rules/stop-loss-trigger.md).
+                    const ParkedStop p = it->second;
+                    parked_.erase(it);
+                    stop_loss = true;
+                    submit(book, e.order_id, p.side, p.market, p.ioc, p.price, p.qty, p.disclosed);
+                } else if (e.stop_loss) {
+                    parked_[key] = ParkedStop{e.side, e.price, e.qty, e.market, e.ioc, dq};
+                } else {
+                    submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, dq);
+                }
+                break;
+            case Activity::Modify:
+                if (book.contains(e.order_id)) {
+                    if (e.market || e.price == 0) {
+                        book.cancel(e.order_id);
+                        log({.op = EngineCommand::Op::Cancel, .symbol = s, .id = e.order_id});
+                        submit(book, e.order_id, e.side, true, false, 0, e.qty, dq);
+                    } else {
+                        prevent_self_trades(book, e.order_id, e.side, false, e.price, e.qty, now_, nse_parties_);
+                        book.modify(e.order_id, e.price, e.qty, dq);
+                        log({.op = EngineCommand::Op::Modify, .symbol = s, .id = e.order_id, .price = e.price,
+                             .qty = e.qty, .disclosed = dq});
+                    }
+                } else if (const auto it = parked_.find(key); it != parked_.end()) {
+                    stop_loss = true;
+                    if (!e.stop_loss) {
+                        // The modify drops the trigger: from now on an ordinary order.
+                        parked_.erase(it);
+                        submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, dq);
+                    } else {
+                        it->second.price = e.price;
+                        it->second.qty = e.qty;
+                        it->second.market = e.market;
+                        it->second.disclosed = dq;
+                    }
+                } else {
+                    dropped = true;
+                }
+                break;
+            case Activity::Cancel:
+                if (book.contains(e.order_id)) {
                     book.cancel(e.order_id);
                     log({.op = EngineCommand::Op::Cancel, .symbol = s, .id = e.order_id});
-                    submit(book, e.order_id, e.side, true, false, 0, e.qty, e.disclosed);
+                } else if (parked_.erase(key) > 0) {
+                    stop_loss = true;
                 } else {
-                    prevent_self_trades(book, e.order_id, e.side, false, e.price, e.qty, now_, nse_parties_);
-                    book.modify(e.order_id, e.price, e.qty, e.disclosed);
-                    log({.op = EngineCommand::Op::Modify, .symbol = s, .id = e.order_id, .price = e.price,
-                         .qty = e.qty, .disclosed = e.disclosed});
+                    self_trade_pending_.erase(key); // already removed by self-trade prevention
                 }
-            } else if (const auto it = parked_.find(e.order_id); it != parked_.end()) {
-                stop_loss = true;
-                if (!e.stop_loss) {
-                    // The modify drops the trigger: from now on an ordinary order.
-                    parked_.erase(it);
-                    submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, e.disclosed);
-                } else {
-                    it->second.price = e.price;
-                    it->second.qty = e.qty;
-                    it->second.market = e.market;
-                    it->second.disclosed = e.disclosed;
-                }
-            } else {
-                dropped = true;
+                // Otherwise an IOC or market remainder our engine already cancelled: nothing to do.
+                break;
             }
-            break;
-        case Activity::Cancel:
-            if (book.contains(e.order_id)) {
-                book.cancel(e.order_id);
-                log({.op = EngineCommand::Op::Cancel, .symbol = s, .id = e.order_id});
-            } else if (parked_.erase(e.order_id) > 0) {
-                stop_loss = true;
-            } else {
-                self_trade_pending_.erase(e.order_id); // already removed by self-trade prevention
-            }
-            // Otherwise an IOC or market remainder our engine already cancelled: nothing to do.
-            break;
         }
         log({.op = EngineCommand::Op::EndEvent, .symbol = s, .activity = e.activity}); // the engine's work ends here
 
@@ -438,7 +466,7 @@ private:
         }
         Qty event_qty = 0;
         for (const Fill& f : theirs) {
-            const auto k = static_cast<std::size_t>(kind_of(f));
+            const auto k = static_cast<std::size_t>(kind_of(f, s));
             ++r_.nse_trades_by_kind[k];
             event_qty += f.qty;
         }
@@ -450,14 +478,14 @@ private:
             r_.qty_matched += event_qty;
             ir.trades_matched += theirs.size();
             for (const Fill& f : theirs) {
-                ++r_.trades_matched_by_kind[static_cast<std::size_t>(kind_of(f))];
+                ++r_.trades_matched_by_kind[static_cast<std::size_t>(kind_of(f, s))];
             }
             if (!diverged_[s]) {
                 r_.trades_matched_before_divergence += theirs.size();
                 r_.qty_matched_before_divergence += event_qty;
                 ir.trades_matched_before_divergence += theirs.size();
                 for (const Fill& f : theirs) {
-                    ++r_.trades_matched_before_divergence_by_kind[static_cast<std::size_t>(kind_of(f))];
+                    ++r_.trades_matched_before_divergence_by_kind[static_cast<std::size_t>(kind_of(f, s))];
                 }
             }
         };
@@ -481,12 +509,12 @@ private:
 
         MismatchClass c = MismatchClass::Other;
         const auto involves_iceberg = [&] {
-            if (iceberg_.contains(e.order_id)) {
+            if (iceberg_.contains(key)) {
                 return true;
             }
             for (const auto* list : {&theirs, &recorder_.fills}) {
                 for (const Fill& f : *list) {
-                    if (iceberg_.contains(f.buy) || iceberg_.contains(f.sell)) {
+                    if (iceberg_.contains({f.buy, s}) || iceberg_.contains({f.sell, s})) {
                         return true;
                     }
                 }
@@ -497,6 +525,8 @@ private:
             c = MismatchClass::SelfTrade;
         } else if (oracle_.report().ioc_stopped_incoming_cancelled != incoming_cancelled_before) {
             c = MismatchClass::SelfTradeIncoming;
+        } else if (current_leg_) {
+            c = MismatchClass::MultiLeg;
         } else if (stop_loss) {
             c = MismatchClass::StopLoss;
         } else if (involves_iceberg()) {
@@ -537,29 +567,41 @@ private:
         }
     }
 
+    using KeySet = std::unordered_set<OrderKey, OrderKeyHash>;
+
     const Day& day_;
     MatchingRules rules_;
+    bool fo_; // the F&O segment
     OracleReplay oracle_;
     std::vector<Price> ticks_;
-    std::unordered_map<OrderId, Jiffies> cancel_time_; // regular-market cancel records
-    std::unordered_set<OrderId> self_trade_pending_;   // removed, cancel record not yet seen
-    std::unordered_set<OrderId> nse_parties_;          // orders in NSE's trades for this event
+    std::unordered_map<OrderKey, Jiffies, OrderKeyHash> cancel_time_; // regular-market cancel records
+    KeySet self_trade_pending_;               // removed, cancel record not yet seen
+    std::unordered_set<OrderId> nse_parties_; // orders in NSE's trades for this event (one book)
     Jiffies now_ = 0;
     SymbolId current_symbol_ = 0;
+    bool current_leg_ = false; // this event is a multi-leg order's leg
     std::vector<std::vector<std::pair<Jiffies, Price>>> trade_prices_; // per instrument, by time
     std::vector<Price> prev_close_;
     FillRecorder recorder_;
     std::vector<std::unique_ptr<OrderBook>> books_;
-    std::unordered_map<OrderId, ParkedStop> parked_;
-    std::unordered_set<OrderId> iceberg_;
-    std::unordered_set<OrderId> stop_loss_; // entered with a trigger at any point
+    std::unordered_map<OrderKey, ParkedStop, OrderKeyHash> parked_;
+    KeySet iceberg_;
+    KeySet stop_loss_; // entered with a trigger at any point
+    KeySet multi_leg_; // F&O: legs of 2-leg and 3-leg orders
+    KeySet spread_;    // F&O: spread-order legs
 
-    TradeKind kind_of(const Fill& f) const {
-        if (iceberg_.contains(f.buy) || iceberg_.contains(f.sell)) {
+    TradeKind kind_of(const Fill& f, SymbolId s) const {
+        const auto either = [&](const KeySet& set) {
+            return set.contains({f.buy, s}) || set.contains({f.sell, s});
+        };
+        if (either(iceberg_)) {
             return TradeKind::Iceberg;
         }
-        if (stop_loss_.contains(f.buy) || stop_loss_.contains(f.sell)) {
+        if (either(stop_loss_)) {
             return TradeKind::StopLoss;
+        }
+        if (either(multi_leg_)) {
+            return TradeKind::MultiLeg;
         }
         return TradeKind::Plain;
     }

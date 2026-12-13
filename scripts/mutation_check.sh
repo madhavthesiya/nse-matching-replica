@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mutation check: plant one deliberate bug at a time in the order book
 # (order_book_impl.hpp, price_levels.hpp) or the NSE replay rules (oracle.cpp,
-# matching_replay.cpp), and confirm the test suite fails for each. Restores the
+# oracle.hpp, matching_replay.cpp), and confirm the test suite fails for each. Restores the
 # originals at the end. Needs a configured release preset.
 #
 # Every mutant must be CAUGHT. A mutant whose pattern is no longer in the source
@@ -14,8 +14,9 @@ cd "$(dirname "$0")/.."   # repo root
 IMPL=src/matching/order_book_impl.hpp
 LEVELS=src/matching/price_levels.hpp
 ORACLE=src/replay/oracle.cpp
+ORACLE_H=src/replay/oracle.hpp
 MODE_M=src/replay/matching_replay.cpp
-FILES="$IMPL $LEVELS $ORACLE $MODE_M"
+FILES="$IMPL $LEVELS $ORACLE $ORACLE_H $MODE_M"
 LIMIT=${LIMIT:-60}
 
 if ! cmake --build --preset release --target unit_tests >/dev/null 2>&1; then
@@ -33,8 +34,8 @@ if [ $((took * 3)) -gt "$LIMIT" ]; then
 fi
 B=$(mktemp -d)
 for f in $FILES; do mkdir -p "$B/$(dirname "$f")"; cp "$f" "$B/$f"; done
-# Copy back only a file that differs: copying all four bumps their times, and
-# every mutant would then rebuild the code of all four files.
+# Copy back only a file that differs: copying them all bumps their times, and
+# every mutant would then rebuild the code of every file.
 restore() { for f in $FILES; do cmp -s "$B/$f" "$f" || cp "$B/$f" "$f"; done; }
 # Restore, then rebuild so the build tree matches the real sources again.
 trap 'restore; cmake --build --preset release --target unit_tests >/dev/null 2>&1; rm -rf "$B"' EXIT
@@ -106,7 +107,7 @@ run_mutant "SL modified to plain stays parked"   "$MODE_M" "if (!e.stop_loss) {"
 run_mutant "inferred self-trade left unclassified" "$MODE_M" "c = MismatchClass::SelfTradeIncoming;" "c = MismatchClass::Other;"
 run_mutant "every stopped IOC is resting-side"   "$ORACLE" "!left.empty() && all_cancelled_soon" "!left.empty() && (all_cancelled_soon || !left.empty())"
 # F&O in Mode O (docs/data-format.md)
-run_mutant "F&O: an order is its number alone"   "$ORACLE" "    friend bool operator==(const OrderKey&, const OrderKey&) = default;
+run_mutant "F&O: an order is its number alone"   "$ORACLE_H" "    friend bool operator==(const OrderKey&, const OrderKey&) = default;
 };
 
 struct OrderKeyHash {
@@ -120,6 +121,12 @@ struct OrderKeyHash {
 run_mutant "F&O: spread legs enter the books"    "$ORACLE" "if (e.combination == Combination::Spread) {" "if (false) {"
 run_mutant "F&O: disclosed field is an iceberg"  "$ORACLE" "const Qty disclosed = fo_ ? 0 : e.disclosed;" "const Qty disclosed = e.disclosed;"
 run_mutant "F&O: stopped legs counted as IOCs"   "$ORACLE" "if (!left.empty() && leg) {" "if (!left.empty() && leg && false) {"
+# F&O in Mode M: the NSE adapter (src/replay/matching_replay.hpp)
+run_mutant "F&O M: disclosed field is an iceberg" "$MODE_M" "Qty disclosed(const OrderEvent& e) const { return fo_ ? 0 : e.disclosed; }" "Qty disclosed(const OrderEvent& e) const { return e.disclosed; }"
+run_mutant "F&O M: spread legs sent to the engine" "$MODE_M" "if (spread_.contains(key)) {" "if (false) {"
+run_mutant "F&O M: self-trade walk on legs"      "$MODE_M" "if (!rules_.self_trade_prevention || current_leg_) {" "if (!rules_.self_trade_prevention) {"
+run_mutant "F&O M: stopped leg left unclassified" "$MODE_M" "c = MismatchClass::MultiLeg;" "c = MismatchClass::Other;"
+run_mutant "F&O M: CM band applied to F&O"       "$MODE_M" "const bool band = rules_.market_protection_pct > 0 && (!fo_ || rules_.market_protection_fo);" "const bool band = rules_.market_protection_pct > 0;"
 
 restore
 ok=1
