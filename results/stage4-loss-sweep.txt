@@ -1,17 +1,17 @@
 # Stage 4 loss sweep: scripts/loss_sweep.sh (derived counts only; no raw NSE records)
-# Commit: 9530c2720aae. Feed: mtbt_encode output on NSE's 10 Apr 2024 CM sample, 100000 msgs/s.
+# Commit: 1bdedf416359. Feed: mtbt_encode output on NSE's 10 Apr 2024 CM sample, 100000 msgs/s.
 # Both lines lose packets independently at the given rate, plus 1% duplicates and 1%
 # reordering (depth 4) on each. Recovery server serves 3000 ms past the feed's end.
 # Seeds: 1 2 3. Loopback on a shared laptop (WSL2): latencies include scheduler noise.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-13T06:38:56Z",
-  "git_sha": "9530c2720aae",
+  "timestamp_utc": "2026-12-13T14:26:13Z",
+  "git_sha": "1bdedf416359",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
-  "mem_total_kb": 7835316,
+  "mem_total_kb": 7835308,
   "tsc_flags": "constant_tsc nonstop_tsc",
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
@@ -30,24 +30,24 @@ expected share of messages lost on both lines (loss squared).
 
 | loss per line | both-lost | mode | pass | requests | resent | snapshots | skipped | p50 applied | p99 applied | time | sent |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.00% | 0.0000% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 9.2 µs | 231.4 µs | 4.32 s | 4.32 s |
-| 0.00% | 0.0000% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 5.0 µs | 111.6 µs | 2.82 s | 2.82 s |
-| 0.01% | 0.0000% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 3.9 µs | 77.8 µs | 2.82 s | 2.82 s |
-| 0.01% | 0.0000% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 3.9 µs | 98.3 µs | 2.82 s | 2.82 s |
-| 0.10% | 0.0001% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 4.2 µs | 178.2 µs | 2.82 s | 2.82 s |
-| 0.10% | 0.0001% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 5.1 µs | 208.9 µs | 2.82 s | 2.82 s |
-| 1.00% | 0.0100% | ticks | 3/3 | 26 | 0.1% | 0 | 0 | 5.1 µs | 3.1 ms | 2.82 s | 2.82 s |
-| 1.00% | 0.0100% | snapshots | 3/3 | 27 | 0.1% | 0 | 0 | 4.4 µs | 3.5 ms | 2.82 s | 2.82 s |
-| 5.00% | 0.2500% | ticks | 3/3 | 237 | 51.4% | 0 | 0 | 9.6 ms | 432.0 ms | 3.23 s | 3.16 s |
-| 5.00% | 0.2500% | snapshots | 3/3 | 235 | 43.9% | 4 | 23791 | 8.3 ms | 241.2 ms | 3.34 s | 3.31 s |
-| 10.00% | 1.0000% | ticks | 3/3 | 416 | 79.3% | 0 | 0 | 21.5 ms | 2.35 s | 5.89 s | 5.83 s |
-| 10.00% | 1.0000% | snapshots | 3/3 | 310 | 57.6% | 6 | 67466 | 14.9 ms | 578.8 ms | 4.56 s | 4.47 s |
-| 20.00% | 4.0000% | ticks | 3/3 | 334 | 95.5% | 0 | 0 | 174.1 ms | 3.12 s | 4.78 s | 4.61 s |
-| 20.00% | 4.0000% | snapshots | 3/3 | 220 | 47.9% | 6 | 137309 | 16.6 ms | 721.4 ms | 3.11 s | 3.02 s |
-| 30.00% | 9.0000% | ticks | 3/3 | 221 | 98.6% | 0 | 0 | 211.8 ms | 2.11 s | 2.96 s | 2.82 s |
-| 30.00% | 9.0000% | snapshots | 3/3 | 243 | 79.3% | 3 | 53973 | 97.5 ms | 1.59 s | 3.54 s | 3.41 s |
-| 50.00% | 25.0000% | ticks | 3/3 | 214 | 99.5% | 0 | 0 | 327.2 ms | 2.11 s | 3.01 s | 2.82 s |
-| 50.00% | 25.0000% | snapshots | 3/3 | 210 | 54.2% | 2 | 127808 | 36.7 ms | 780.1 ms | 3.02 s | 2.85 s |
+| 0.00% | 0.0000% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 3.8 µs | 58.9 µs | 2.82 s | 2.82 s |
+| 0.00% | 0.0000% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 4.1 µs | 77.8 µs | 2.82 s | 2.82 s |
+| 0.01% | 0.0000% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 4.2 µs | 75.8 µs | 2.82 s | 2.82 s |
+| 0.01% | 0.0000% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 4.4 µs | 72.7 µs | 2.82 s | 2.82 s |
+| 0.10% | 0.0001% | ticks | 3/3 | 0 | 0.0% | 0 | 0 | 4.2 µs | 192.5 µs | 2.82 s | 2.82 s |
+| 0.10% | 0.0001% | snapshots | 3/3 | 0 | 0.0% | 0 | 0 | 3.7 µs | 174.1 µs | 2.82 s | 2.82 s |
+| 1.00% | 0.0100% | ticks | 3/3 | 27 | 0.1% | 0 | 0 | 4.4 µs | 3.8 ms | 2.82 s | 2.82 s |
+| 1.00% | 0.0100% | snapshots | 3/3 | 25 | 0.1% | 0 | 0 | 4.4 µs | 3.6 ms | 2.82 s | 2.82 s |
+| 5.00% | 0.2500% | ticks | 3/3 | 222 | 54.7% | 0 | 0 | 8.5 ms | 671.1 ms | 2.87 s | 2.82 s |
+| 5.00% | 0.2500% | snapshots | 3/3 | 200 | 39.3% | 7 | 58716 | 6.4 ms | 176.2 ms | 2.86 s | 2.82 s |
+| 10.00% | 1.0000% | ticks | 3/3 | 223 | 88.0% | 0 | 0 | 56.1 ms | 2.05 s | 2.88 s | 2.82 s |
+| 10.00% | 1.0000% | snapshots | 3/3 | 217 | 55.6% | 5 | 93388 | 14.3 ms | 562.0 ms | 2.88 s | 2.82 s |
+| 20.00% | 4.0000% | ticks | 3/3 | 221 | 96.7% | 0 | 0 | 125.8 ms | 2.10 s | 2.92 s | 2.82 s |
+| 20.00% | 4.0000% | snapshots | 3/3 | 216 | 47.0% | 6 | 140876 | 14.3 ms | 629.1 ms | 2.90 s | 2.82 s |
+| 30.00% | 9.0000% | ticks | 3/3 | 220 | 98.6% | 0 | 0 | 220.2 ms | 2.10 s | 2.91 s | 2.82 s |
+| 30.00% | 9.0000% | snapshots | 3/3 | 215 | 48.1% | 5 | 142648 | 19.7 ms | 629.1 ms | 2.92 s | 2.82 s |
+| 50.00% | 25.0000% | ticks | 3/3 | 224 | 99.5% | 0 | 0 | 314.6 ms | 2.08 s | 2.93 s | 2.82 s |
+| 50.00% | 25.0000% | snapshots | 3/3 | 220 | 40.4% | 4 | 166751 | 14.4 ms | 696.3 ms | 2.94 s | 2.82 s |
 
 ## Where it breaks
 
