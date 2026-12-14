@@ -6,10 +6,13 @@ Every number quoted in the top-level README must trace back to a file in this fo
   (`scripts/replicate.sh`), `bench-*.txt` (`scripts/bench_baseline.sh`),
   `bench-compare-<date>-<first sha>..<last sha>.txt` (`scripts/bench_compare.sh`: several
   commits timed against each other in one quiet session) and `cachegrind-*.txt`
-  (`scripts/profile_cachegrind.sh`: simulated, so it does not need a quiet machine), and
+  (`scripts/profile_cachegrind.sh`: simulated, so it does not need a quiet machine),
   `stage4-latency-<date>-<sha>.{csv,txt}` (`scripts/latency_run.sh`: the feed's one-way latency,
-  every receiver configuration, quiet machine). A `-smoke-` in the name marks a run on the busy
-  laptop that only checked the harness; the file says so in its header.
+  every receiver configuration, quiet machine), and `mutation-<date>-<sha>.txt`
+  (`scripts/mutation_check.sh` and `scripts/mutation_check_stage4.sh` on a clean worktree of a
+  tag: every planted bug must make a test fail; correctness, not timing). A `-smoke-` in the
+  name marks a run on the busy laptop that only checked the harness; the file says so in its
+  header.
 - Undated files hold the latest run, readable: `oracle-mode-o.txt`, `auction-mode-a.txt`,
   `matching-mode-m.txt`, `fo-oracle-mode-o.txt` and `fo-matching-mode-m.txt` (Modes O and M on
   the F&O sample), `python-check.txt` and `python-check-fo.txt` (all from

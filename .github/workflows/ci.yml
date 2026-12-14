@@ -7,11 +7,17 @@ on:
 
 jobs:
   build-and-test:
+    name: ${{ matrix.preset }} (${{ matrix.cxx }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        preset: [debug, asan-ubsan]
+        include:
+          - { preset: debug, cxx: g++ }
+          - { preset: asan-ubsan, cxx: g++ }
+          # Clang reports warnings GCC does not: five -Wsign-conversion errors in the network
+          # tests went unseen while CI built with GCC only. It runs the whole suite too.
+          - { preset: debug, cxx: clang++ }
     steps:
       - uses: actions/checkout@v5
 
@@ -19,6 +25,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
       - name: Configure
+        env:
+          CXX: ${{ matrix.cxx }}
         run: cmake --preset ${{ matrix.preset }} -DNSE_WERROR=ON
 
       - name: Build
@@ -30,6 +38,16 @@ jobs:
       # Real NSE data never enters CI. Replication tests run on hand-built NSE days and,
       # for F&O, on a synthetic sample our engine writes in NSE's layout
       # (tests/unit/test_oracle_fo.cpp).
+
+  # Every relative link and #anchor in the markdown resolves (external links are checked by
+  # hand with --external, so a slow website cannot fail CI).
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check links
+        run: python3 -I scripts/check_links.py
 
   # The threads (SPSC ring, Version B receiver, recovery server) under ThreadSanitizer.
   # Only the threaded tests: TSan slows everything ~10x.
