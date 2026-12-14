@@ -443,6 +443,14 @@ private:
             }
         }
         r_.book_hash_at_open = hash_books(r_.resting_orders_at_open);
+        hash_each_book(r_.book_hash_at_open_by_instrument, r_.resting_at_open_by_instrument);
+    }
+
+    // One FNV-1a hash per book: (side, price, id, qty) of every resting order, in priority
+    // order (tests/golden/README.md).
+    void hash_each_book(std::vector<std::uint64_t>& hashes, std::vector<std::size_t>& resting) const {
+        hashes.clear();
+        resting.clear();
         for (std::size_t s = 0; s < books_.size(); ++s) {
             std::uint64_t h = kFnvOffset;
             const std::vector<RestingOrder> book = books_[s]->snapshot();
@@ -452,8 +460,8 @@ private:
                     h = fnv_mix(h, v);
                 }
             }
-            r_.book_hash_at_open_by_instrument.push_back(h);
-            r_.resting_at_open_by_instrument.push_back(book.size());
+            hashes.push_back(h);
+            resting.push_back(book.size());
         }
     }
 
@@ -939,6 +947,7 @@ private:
             }
         }
         r_.book_hash_at_end = hash_books(r_.resting_orders_at_end);
+        hash_each_book(r_.book_hash_at_end_by_instrument, r_.resting_at_end_by_instrument);
     }
 
     const Day& day_;

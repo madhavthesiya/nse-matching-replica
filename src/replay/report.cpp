@@ -123,6 +123,20 @@ std::ofstream open_csv(const std::filesystem::path& path, const char* header) {
     return f;
 }
 
+// One row per instrument with NSE trades or ours (tests/golden/README.md).
+void write_mode_m_csv(const Day& day, const MatchingReport& m, const std::filesystem::path& path) {
+    auto out = open_csv(path, "instrument,nse_trades,matched,matched_before_divergence,differences,our_trades,"
+                              "our_trades_hash");
+    for (SymbolId s = 0; s < m.instruments.size(); ++s) {
+        const InstrumentResult& x = m.instruments[s];
+        if (x.nse_trades != 0 || x.our_trades != 0) {
+            out << day.instruments.name(s) << ',' << x.nse_trades << ',' << x.trades_matched << ','
+                << x.trades_matched_before_divergence << ',' << x.differences << ',' << x.our_trades << ','
+                << hex(x.our_trades_hash) << '\n';
+        }
+    }
+}
+
 void kind_block(Json& j, const char* key, const MatchingReport& m, TradeKind k) {
     const auto i = static_cast<std::size_t>(k);
     j.begin_object(key)
@@ -133,20 +147,15 @@ void kind_block(Json& j, const char* key, const MatchingReport& m, TradeKind k) 
         .end_object();
 }
 
-} // namespace
+// Per category: events, NSE trades and quantity in them, instruments affected.
+struct Totals {
+    std::size_t events = 0;
+    std::size_t trades = 0;
+    Qty qty = 0;
+    std::vector<SymbolId> instruments;
+};
 
-std::string replication_json(const ReplicationRun& run, const std::string& machine_json) {
-    const OracleReport& o = run.oracle;
-    const AuctionReport& a = run.auction;
-    const MatchingReport& m = run.matching;
-
-    // Per category: events, NSE trades and quantity in them, instruments affected.
-    struct Totals {
-        std::size_t events = 0;
-        std::size_t trades = 0;
-        Qty qty = 0;
-        std::vector<SymbolId> instruments;
-    };
+std::array<Totals, 4> totals_by_category(const MatchingReport& m) {
     std::array<Totals, 4> by_category{};
     for (std::size_t c = 0; c < m.by_class.size(); ++c) {
         Totals& t = by_category[static_cast<std::size_t>(category_of(static_cast<MismatchClass>(c)))];
@@ -159,52 +168,15 @@ std::string replication_json(const ReplicationRun& run, const std::string& machi
             }
         }
     }
-    const std::size_t engine_bugs = m.engine_rejections + m.invariant_failures + m.resync_bad_slices;
-    const Totals& unexplained = by_category[static_cast<std::size_t>(ReportCategory::Unexplained)];
-    const auto plain = static_cast<std::size_t>(TradeKind::Plain);
+    return by_category;
+}
 
-    Json j;
-    j.begin_object();
-    j.field("kind", "replication");
-    j.begin_object("data")
-        .field("sample", "NSE CM order and trade log, 10 Apr 2024, 09:00 to 09:15:12")
-        .field("regular_market_window_end", format_time_of_day(o.window_end))
-        .field("instruments", run.day.instruments.size())
-        .field("order_events", run.day.orders.size())
-        .field("trade_events", run.day.trades.size())
-        .end_object();
-    j.begin_object("rules")
-        .field("self_trade_prevention", run.rules.self_trade_prevention)
-        .field("market_protection_pct", ll(run.rules.market_protection_pct))
-        .field("market_protection_min_paise", ll(run.rules.market_protection_min))
-        .field("auction_market_orders", a.chosen_rule)
-        .end_object();
+std::size_t engine_bugs_of(const MatchingReport& m) {
+    return m.engine_rejections + m.invariant_failures + m.resync_bad_slices;
+}
 
-    j.begin_object("criteria");
-    j.begin_object("S2").field("check", "Mode O: NSE's own trades applied to our books")
-        .field("failures", o.s2_failures()).field("pass", o.s2_failures() == 0).end_object();
-    j.begin_object("S3").field("check", "auction price")
-        .field("nse_auctions", a.nse_auctions).field("price_match", a.price_match)
-        .field("bhav_open_checked", a.bhav_open_checked).field("bhav_open_match", a.bhav_open_match)
-        .field("failures", a.s3_failures()).field("pass", a.s3_failures() == 0).end_object();
-    j.begin_object("S4").field("check", "auction fills")
-        .field("orders_filled_nse", a.orders_filled_nse).field("order_qty_match", a.order_qty_match)
-        .field("fill_lists_compared", a.fill_lists_compared).field("fill_lists_exact", a.fill_lists_exact)
-        .field("book_at_0915_identical", a.book_at_open_identical)
-        .field("failures", a.s4_failures()).field("pass", a.s4_failures() == 0).end_object();
-    j.begin_object("S5").field("check", "continuous trading, trade by trade (with re-sync)");
-    kind_block(j, "plain", m, TradeKind::Plain);
-    kind_block(j, "iceberg", m, TradeKind::Iceberg);
-    kind_block(j, "stop_loss", m, TradeKind::StopLoss);
-    j.field("pass", m.trades_matched_by_kind[plain] == m.nse_trades_by_kind[plain])
-        .field("every_gap_explained", unexplained.events == 0)
-        .end_object();
-    j.begin_object("S6").field("check", "every difference classified; zero engine bugs")
-        .field("engine_bug", engine_bugs).field("unexplained", unexplained.events)
-        .field("pass", engine_bugs == 0).end_object();
-    j.begin_object("S7").field("check", "speed").field("status", "not measured in this report").end_object();
-    j.end_object();
-
+// Mode M's counts shared by both segments (the "mode_m" object, without its closing brace).
+void mode_m_fields(Json& j, const MatchingReport& m) {
     j.begin_object("mode_m")
         .field("nse_trades", m.nse_trades)
         .field("nse_qty", ll(m.nse_qty))
@@ -217,9 +189,13 @@ std::string replication_json(const ReplicationRun& run, const std::string& machi
         .field("events", m.events)
         .field("events_matched", m.events_matched)
         .field("self_trade_preventions_applied", m.self_trade_events)
-        .field("market_orders_protected", m.market_orders_protected)
-        .end_object();
+        .field("market_orders_protected", m.market_orders_protected);
+}
 
+// The "categories" object and the "differences" array.
+void categories_and_differences(Json& j, const Day& day, const OracleReport& o, const MatchingReport& m) {
+    const std::array<Totals, 4> by_category = totals_by_category(m);
+    const std::size_t engine_bugs = engine_bugs_of(m);
     j.begin_object("categories");
     for (const ReportCategory c : {ReportCategory::InferredRule, ReportCategory::Unexplained}) {
         const Totals& t = by_category[static_cast<std::size_t>(c)];
@@ -229,7 +205,7 @@ std::string replication_json(const ReplicationRun& run, const std::string& machi
             .field("nse_qty", ll(t.qty));
         j.begin_array("instruments");
         for (const SymbolId s : t.instruments) {
-            j.value(run.day.instruments.name(s));
+            j.value(day.instruments.name(s));
         }
         j.end_array();
         j.begin_array("by_class");
@@ -266,7 +242,138 @@ std::string replication_json(const ReplicationRun& run, const std::string& machi
             .end_object();
     }
     j.end_array();
+}
 
+// The F&O sample as one object: the same criteria as CM where they apply (no pre-open,
+// so no S3/S4), plus the multi-leg rule's check (docs/rules/multi-leg-orders.md).
+void fo_object(Json& j, const FoReplicationRun& run) {
+    const OracleReport& o = run.oracle;
+    const MatchingReport& m = run.matching;
+    const std::size_t engine_bugs = engine_bugs_of(m);
+    const std::size_t unexplained =
+        totals_by_category(m)[static_cast<std::size_t>(ReportCategory::Unexplained)].events;
+    const auto plain = static_cast<std::size_t>(TradeKind::Plain);
+
+    j.begin_object("fo");
+    j.begin_object("data")
+        .field("sample", "NSE F&O order and trade log, 10 Apr 2024, one of NSE's split files: 28 stock "
+                         "underlyings, no index contracts, 09:15:00 to 09:15:12")
+        .field("regular_market_window_end", format_time_of_day(o.window_end))
+        .field("contracts", run.day.instruments.size())
+        .field("order_events", run.day.orders.size())
+        .field("trade_events", run.day.trades.size())
+        .end_object();
+    j.begin_object("rules")
+        .field("self_trade_prevention", run.rules.self_trade_prevention)
+        .field("market_protection", run.rules.market_protection_fo)
+        .field("multi_leg", run.rules.multi_leg)
+        .field("disclosed_quantity", "ignored (not an iceberg in F&O)")
+        .field("spread_orders", "kept out of the books")
+        .end_object();
+
+    j.begin_object("criteria");
+    j.begin_object("S2").field("check", "Mode O: NSE's own trades applied to our books")
+        .field("failures", o.s2_failures()).field("pass", o.s2_failures() == 0).end_object();
+    j.begin_object("S3").field("check", "auction price").field("status", "none: no pre-open in F&O").end_object();
+    j.begin_object("S4").field("check", "auction fills").field("status", "none: no pre-open in F&O").end_object();
+    j.begin_object("S5").field("check", "continuous trading, trade by trade (with re-sync)");
+    kind_block(j, "plain", m, TradeKind::Plain);
+    kind_block(j, "stop_loss", m, TradeKind::StopLoss);
+    kind_block(j, "multi_leg", m, TradeKind::MultiLeg);
+    j.field("pass", m.trades_matched_by_kind[plain] == m.nse_trades_by_kind[plain])
+        .field("every_gap_explained", unexplained == 0)
+        .end_object();
+    j.begin_object("S6").field("check", "every difference classified; zero engine bugs")
+        .field("engine_bug", engine_bugs).field("unexplained", unexplained)
+        .field("pass", engine_bugs == 0).end_object();
+    j.begin_object("S7").field("check", "speed").field("status", "not measured in this report").end_object();
+    j.end_object();
+
+    j.begin_object("multi_leg_rule")
+        .field("check", "Mode O: every 2-leg and 3-leg order against the rule in "
+                        "docs/rules/multi-leg-orders.md, with NSE's own fills")
+        .field("orders", o.multi_leg_orders)
+        .field("traded_every_unit", o.multi_leg_full)
+        .field("traded_some_units", o.multi_leg_partial)
+        .field("traded_nothing",
+               o.multi_leg_orders - o.multi_leg_full - o.multi_leg_partial - o.multi_leg_rule_failures)
+        .field("not_independent_legs", o.multi_leg_not_independent)
+        .field("decided_by_whole_lots", o.multi_leg_lot_decided)
+        .field("rule_failures", o.multi_leg_rule_failures)
+        .field("pass", o.multi_leg_rule_failures == 0)
+        .end_object();
+
+    mode_m_fields(j, m);
+    j.field("multi_leg_orders", m.multi_leg_orders)
+        .field("multi_leg_orders_traded", m.multi_leg_orders_traded)
+        .field("spread_events", m.spread_events)
+        .end_object();
+    categories_and_differences(j, run.day, o, m);
+    j.end_object();
+}
+
+} // namespace
+
+std::string replication_json(const ReplicationRun& run, const std::string& machine_json,
+                             const FoReplicationRun* fo) {
+    const OracleReport& o = run.oracle;
+    const AuctionReport& a = run.auction;
+    const MatchingReport& m = run.matching;
+
+    const std::size_t engine_bugs = engine_bugs_of(m);
+    const std::size_t unexplained =
+        totals_by_category(m)[static_cast<std::size_t>(ReportCategory::Unexplained)].events;
+    const auto plain = static_cast<std::size_t>(TradeKind::Plain);
+
+    Json j;
+    j.begin_object();
+    j.field("kind", "replication");
+    j.begin_object("data")
+        .field("sample", "NSE CM order and trade log, 10 Apr 2024, 09:00 to 09:15:12")
+        .field("regular_market_window_end", format_time_of_day(o.window_end))
+        .field("instruments", run.day.instruments.size())
+        .field("order_events", run.day.orders.size())
+        .field("trade_events", run.day.trades.size())
+        .end_object();
+    j.begin_object("rules")
+        .field("self_trade_prevention", run.rules.self_trade_prevention)
+        .field("market_protection_pct", ll(run.rules.market_protection_pct))
+        .field("market_protection_min_paise", ll(run.rules.market_protection_min))
+        .field("auction_market_orders", a.chosen_rule)
+        .end_object();
+
+    j.begin_object("criteria");
+    j.begin_object("S2").field("check", "Mode O: NSE's own trades applied to our books")
+        .field("failures", o.s2_failures()).field("pass", o.s2_failures() == 0).end_object();
+    j.begin_object("S3").field("check", "auction price")
+        .field("nse_auctions", a.nse_auctions).field("price_match", a.price_match)
+        .field("bhav_open_checked", a.bhav_open_checked).field("bhav_open_match", a.bhav_open_match)
+        .field("failures", a.s3_failures()).field("pass", a.s3_failures() == 0).end_object();
+    j.begin_object("S4").field("check", "auction fills")
+        .field("orders_filled_nse", a.orders_filled_nse).field("order_qty_match", a.order_qty_match)
+        .field("fill_lists_compared", a.fill_lists_compared).field("fill_lists_exact", a.fill_lists_exact)
+        .field("book_at_0915_identical", a.book_at_open_identical)
+        .field("failures", a.s4_failures()).field("pass", a.s4_failures() == 0).end_object();
+    j.begin_object("S5").field("check", "continuous trading, trade by trade (with re-sync)");
+    kind_block(j, "plain", m, TradeKind::Plain);
+    kind_block(j, "iceberg", m, TradeKind::Iceberg);
+    kind_block(j, "stop_loss", m, TradeKind::StopLoss);
+    j.field("pass", m.trades_matched_by_kind[plain] == m.nse_trades_by_kind[plain])
+        .field("every_gap_explained", unexplained == 0)
+        .end_object();
+    j.begin_object("S6").field("check", "every difference classified; zero engine bugs")
+        .field("engine_bug", engine_bugs).field("unexplained", unexplained)
+        .field("pass", engine_bugs == 0).end_object();
+    j.begin_object("S7").field("check", "speed").field("status", "not measured in this report").end_object();
+    j.end_object();
+
+    mode_m_fields(j, m);
+    j.end_object();
+    categories_and_differences(j, run.day, o, m);
+
+    if (fo != nullptr) {
+        fo_object(j, *fo);
+    }
     if (!machine_json.empty()) {
         j.raw("machine", machine_json);
     }
@@ -295,15 +402,18 @@ void write_golden(const ReplicationRun& run, const std::filesystem::path& dir) {
         }
     }
 
-    auto mode_m = open_csv(dir / "mode-m.csv",
-                           "instrument,nse_trades,matched,matched_before_divergence,differences,our_trades,"
-                           "our_trades_hash");
-    for (SymbolId s = 0; s < run.matching.instruments.size(); ++s) {
-        const InstrumentResult& x = run.matching.instruments[s];
-        if (x.nse_trades != 0 || x.our_trades != 0) {
-            mode_m << name(s) << ',' << x.nse_trades << ',' << x.trades_matched << ','
-                   << x.trades_matched_before_divergence << ',' << x.differences << ',' << x.our_trades << ','
-                   << hex(x.our_trades_hash) << '\n';
+    write_mode_m_csv(run.day, run.matching, dir / "mode-m.csv");
+}
+
+void write_fo_golden(const FoReplicationRun& run, const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir);
+    write_mode_m_csv(run.day, run.matching, dir / "fo-mode-m.csv");
+
+    auto book = open_csv(dir / "fo-book-end.csv", "instrument,resting_orders,book_hash");
+    for (SymbolId s = 0; s < run.oracle.book_hash_at_end_by_instrument.size(); ++s) {
+        if (run.oracle.resting_at_end_by_instrument[s] != 0) {
+            book << run.day.instruments.name(s) << ',' << run.oracle.resting_at_end_by_instrument[s] << ','
+                 << hex(run.oracle.book_hash_at_end_by_instrument[s]) << '\n';
         }
     }
 }

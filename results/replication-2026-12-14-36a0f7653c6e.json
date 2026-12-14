@@ -1,0 +1,273 @@
+{
+  "kind": "replication",
+  "data": {
+    "sample": "NSE CM order and trade log, 10 Apr 2024, 09:00 to 09:15:12",
+    "regular_market_window_end": "09:15:12.026",
+    "instruments": 607,
+    "order_events": 297174,
+    "trade_events": 298614
+  },
+  "rules": {
+    "self_trade_prevention": true,
+    "market_protection_pct": 3,
+    "market_protection_min_paise": 50,
+    "auction_market_orders": "market orders last"
+  },
+  "criteria": {
+    "S2": {
+      "check": "Mode O: NSE's own trades applied to our books",
+      "failures": 0,
+      "pass": true
+    },
+    "S3": {
+      "check": "auction price",
+      "nse_auctions": 344,
+      "price_match": 344,
+      "bhav_open_checked": 344,
+      "bhav_open_match": 344,
+      "failures": 0,
+      "pass": true
+    },
+    "S4": {
+      "check": "auction fills",
+      "orders_filled_nse": 15600,
+      "order_qty_match": 15600,
+      "fill_lists_compared": 344,
+      "fill_lists_exact": 344,
+      "book_at_0915_identical": true,
+      "failures": 0,
+      "pass": true
+    },
+    "S5": {
+      "check": "continuous trading, trade by trade (with re-sync)",
+      "plain": {
+        "description": "plain limit, market and IOC orders only",
+        "nse_trades": 12089,
+        "matched": 12081,
+        "matched_before_divergence": 11954
+      },
+      "iceberg": {
+        "description": "involves an iceberg",
+        "nse_trades": 3091,
+        "matched": 3082,
+        "matched_before_divergence": 3004
+      },
+      "stop_loss": {
+        "description": "involves a stop-loss order",
+        "nse_trades": 133,
+        "matched": 133,
+        "matched_before_divergence": 133
+      },
+      "pass": false,
+      "every_gap_explained": true
+    },
+    "S6": {
+      "check": "every difference classified; zero engine bugs",
+      "engine_bug": 0,
+      "unexplained": 0,
+      "pass": true
+    },
+    "S7": {
+      "check": "speed",
+      "status": "not measured in this report"
+    }
+  },
+  "mode_m": {
+    "nse_trades": 15313,
+    "nse_qty": 2129092,
+    "trades_matched_before_divergence": 15091,
+    "qty_matched_before_divergence": 2095690,
+    "trades_matched": 15296,
+    "qty_matched": 2127732,
+    "instruments_traded": 288,
+    "instruments_never_diverged": 287,
+    "events": 139797,
+    "events_matched": 139796,
+    "self_trade_preventions_applied": 30,
+    "market_orders_protected": 2491
+  },
+  "categories": {
+    "inferred_rule_not_reproduced": {
+      "events": 1,
+      "nse_trades": 17,
+      "nse_qty": 1360,
+      "instruments": [
+        "BHARTIARTL-EQ"
+      ],
+      "by_class": [
+        {
+          "class": "self-trade, incoming cancelled (inferred)",
+          "events": 1,
+          "nse_trades": 17
+        }
+      ]
+    },
+    "unexplained": {
+      "events": 0,
+      "nse_trades": 0,
+      "nse_qty": 0,
+      "instruments": [
+      ],
+      "by_class": [
+      ]
+    },
+    "data_boundary": {
+      "description": "the sample ends inside its final jiffy; those events and their trades are dropped",
+      "events_dropped": 1,
+      "nse_trades_dropped": 12
+    },
+    "engine_bug": {
+      "engine_rejections": 0,
+      "invariant_failures": 0,
+      "resync_bad_slices": 0,
+      "total": 0
+    }
+  },
+  "differences": [
+    {
+      "category": "inferred_rule_not_reproduced",
+      "class": "self-trade, incoming cancelled (inferred)",
+      "what": "09:15:04.907 BHARTIARTL-EQ IOC entry 1000000000190494 sell 3770@121635 | ours: 1000000000188020/1000000000190494 91@121775, 1000000000188025/1000000000190494 74@121775, 1000000000188020/1000000000190494 96@121775, ... (34 fills) | NSE: 1000000000188020/1000000000190494 91@121775, 1000000000188025/1000000000190494 74@121775, 1000000000188020/1000000000190494 96@121775, ... (17 fills)"
+    }
+  ],
+  "fo": {
+    "data": {
+      "sample": "NSE F&O order and trade log, 10 Apr 2024, one of NSE's split files: 28 stock underlyings, no index contracts, 09:15:00 to 09:15:12",
+      "regular_market_window_end": "09:15:12.524",
+      "contracts": 2288,
+      "order_events": 299770,
+      "trade_events": 299885
+    },
+    "rules": {
+      "self_trade_prevention": true,
+      "market_protection": false,
+      "multi_leg": true,
+      "disclosed_quantity": "ignored (not an iceberg in F&O)",
+      "spread_orders": "kept out of the books"
+    },
+    "criteria": {
+      "S2": {
+        "check": "Mode O: NSE's own trades applied to our books",
+        "failures": 0,
+        "pass": true
+      },
+      "S3": {
+        "check": "auction price",
+        "status": "none: no pre-open in F&O"
+      },
+      "S4": {
+        "check": "auction fills",
+        "status": "none: no pre-open in F&O"
+      },
+      "S5": {
+        "check": "continuous trading, trade by trade (with re-sync)",
+        "plain": {
+          "description": "plain limit, market and IOC orders only",
+          "nse_trades": 1279,
+          "matched": 1279,
+          "matched_before_divergence": 1279
+        },
+        "stop_loss": {
+          "description": "involves a stop-loss order",
+          "nse_trades": 7,
+          "matched": 7,
+          "matched_before_divergence": 7
+        },
+        "multi_leg": {
+          "description": "involves a multi-leg order",
+          "nse_trades": 98,
+          "matched": 98,
+          "matched_before_divergence": 98
+        },
+        "pass": true,
+        "every_gap_explained": true
+      },
+      "S6": {
+        "check": "every difference classified; zero engine bugs",
+        "engine_bug": 0,
+        "unexplained": 0,
+        "pass": true
+      },
+      "S7": {
+        "check": "speed",
+        "status": "not measured in this report"
+      }
+    },
+    "multi_leg_rule": {
+      "check": "Mode O: every 2-leg and 3-leg order against the rule in docs/rules/multi-leg-orders.md, with NSE's own fills",
+      "orders": 4714,
+      "traded_every_unit": 6,
+      "traded_some_units": 35,
+      "traded_nothing": 4673,
+      "not_independent_legs": 4047,
+      "decided_by_whole_lots": 8,
+      "rule_failures": 0,
+      "pass": true
+    },
+    "mode_m": {
+      "nse_trades": 1384,
+      "nse_qty": 1798825,
+      "trades_matched_before_divergence": 1384,
+      "qty_matched_before_divergence": 1798825,
+      "trades_matched": 1384,
+      "qty_matched": 1798825,
+      "instruments_traded": 234,
+      "instruments_never_diverged": 234,
+      "events": 299767,
+      "events_matched": 299767,
+      "self_trade_preventions_applied": 0,
+      "market_orders_protected": 0,
+      "multi_leg_orders": 4714,
+      "multi_leg_orders_traded": 41,
+      "spread_events": 1460
+    },
+    "categories": {
+      "inferred_rule_not_reproduced": {
+        "events": 0,
+        "nse_trades": 0,
+        "nse_qty": 0,
+        "instruments": [
+        ],
+        "by_class": [
+        ]
+      },
+      "unexplained": {
+        "events": 0,
+        "nse_trades": 0,
+        "nse_qty": 0,
+        "instruments": [
+        ],
+        "by_class": [
+        ]
+      },
+      "data_boundary": {
+        "description": "the sample ends inside its final jiffy; those events and their trades are dropped",
+        "events_dropped": 3,
+        "nse_trades_dropped": 0
+      },
+      "engine_bug": {
+        "engine_rejections": 0,
+        "invariant_failures": 0,
+        "resync_bad_slices": 0,
+        "total": 0
+      }
+    },
+    "differences": [
+    ]
+  },
+  "machine": {
+  "timestamp_utc": "2026-12-14T06:23:55Z",
+  "git_sha": "36a0f7653c6e",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835316,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+}

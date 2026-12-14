@@ -124,6 +124,8 @@ struct OracleReport {
     std::vector<std::size_t> resting_at_open_by_instrument;
     std::size_t resting_orders_at_end = 0;
     std::uint64_t book_hash_at_end = 0;
+    std::vector<std::uint64_t> book_hash_at_end_by_instrument; // at the window's end, one book at a time
+    std::vector<std::size_t> resting_at_end_by_instrument;
     std::size_t parked_at_end = 0;
 
     std::vector<std::string> problems; // the first few S2 failures, described

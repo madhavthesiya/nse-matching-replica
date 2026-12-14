@@ -1,11 +1,14 @@
 // replay_bench: the engine's speed on NSE's opening burst (plan sections 10.5 and 11).
 //
-//   replay_bench [--data-dir DIR | --log FILE] [--save-log FILE] [--mode MODE]
-//                [--passes N] [--runs R]
+//   replay_bench [--data-dir DIR [--segment cm|fo] | --log FILE] [--save-log FILE]
+//                [--mode MODE] [--passes N] [--runs R]
 //
 // The workload is Mode M's engine log (src/replay/engine_log.hpp): every call Mode M made
-// into the engine's books on the 09:15:00-09:15:12 burst. Without --log, Mode M is run
-// first to record it (about 15 s); --save-log keeps it for later runs.
+// into the engine's books on the 09:15:00-09:15:12 burst, of the cash market (cm, the
+// default: 607 books, built from the auction at 09:15) or of the F&O sample (fo: 2,288
+// contracts' books, empty at 09:15; 2,209 of them get order events). Without --log, Mode M
+// is run first to record it (about 15 s); --save-log keeps it for later runs. A log knows
+// its own books, so --log needs no --segment.
 //
 // Each pass replays the log on fresh books. The 09:15 books are built before the timed
 // region. One untimed pass first checks that the log reproduces Mode M's trades,
@@ -353,12 +356,16 @@ int main(int argc, char** argv) {
     fs::path log_file;
     fs::path save_file;
     std::string mode = "throughput";
+    Segment segment = Segment::Cm;
     int passes = 20;
     int runs = 5;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data-dir" && i + 1 < argc) {
             data_dir = argv[++i];
+        } else if (arg == "--segment" && i + 1 < argc && (std::string(argv[i + 1]) == "cm" ||
+                                                          std::string(argv[i + 1]) == "fo")) {
+            segment = std::string(argv[++i]) == "fo" ? Segment::Fo : Segment::Cm;
         } else if (arg == "--log" && i + 1 < argc) {
             log_file = argv[++i];
         } else if (arg == "--save-log" && i + 1 < argc) {
@@ -376,7 +383,7 @@ int main(int argc, char** argv) {
     }
     if (mode != "throughput" && mode != "latency" && mode != "both" && mode != "cachegrind") {
         std::fprintf(stderr,
-                     "usage: %s [--data-dir DIR | --log FILE] [--save-log FILE]\n"
+                     "usage: %s [--data-dir DIR [--segment cm|fo] | --log FILE] [--save-log FILE]\n"
                      "       [--mode throughput|latency|both|cachegrind] [--passes N] [--runs R]\n",
                      argv[0]);
         return 2;
@@ -386,9 +393,10 @@ int main(int argc, char** argv) {
         if (!log_file.empty()) {
             log = replay::load_engine_log(log_file);
         } else {
-            const DataFiles files = find_data_files(data_dir);
-            const Day day = load_day(files.orders, files.trades);
-            log = replay::record_engine_log(day, load_bhavcopy(files.bhavcopy));
+            const DataFiles files = find_data_files(data_dir, segment);
+            const Day day = load_day(files.orders, files.trades, segment);
+            log = replay::record_engine_log(
+                day, segment == Segment::Cm ? load_bhavcopy(files.bhavcopy) : std::vector<BhavRow>{});
         }
         if (!save_file.empty()) {
             replay::save_engine_log(log, save_file);

@@ -4,9 +4,12 @@
 #   scripts/bench_compare.sh prepare ENTRY...          any machine state
 #   scripts/bench_compare.sh run [--rounds K] ENTRY... quiet machine only
 #
-# ENTRY is REV or REV:PRESET. PRESET is a CMake configure preset of that revision
-# (its CMakePresets.json); REV alone means the release preset (-O2). The same REV
-# twice (REV and REV:release) is an A/A pair: the gap between them is the noise.
+# ENTRY is REV or REV:PRESET, optionally followed by @fo. PRESET is a CMake configure
+# preset of that revision (its CMakePresets.json); REV alone means the release preset
+# (-O2). The same REV twice (REV and REV:release) is an A/A pair: the gap between them is
+# the noise. @fo replays the F&O sample's engine log (2,288 contracts' books, empty at
+# 09:15) instead of the cash market's; only revisions from Stage 5.5 on can record it.
+# Compare ns/event only between entries of the same segment: the workloads differ.
 #
 # prepare: builds each entry in a git worktree per revision under $BENCH_DIR
 #   (default ~/scratch/bench/revs), build/PRESET inside it, and records the
@@ -31,19 +34,23 @@ rounds=5
 if [[ ${1:-} == --rounds ]]; then rounds=$2; shift 2; fi
 [[ $# -ge 1 ]] || usage
 
-# Per entry: the revision, the preset, and a label (the sha, plus :PRESET if given).
-shas=(); presets=(); labels=()
+# Per entry: the revision, the preset, the segment, and a label (the sha, plus :PRESET
+# and @fo if given).
+shas=(); presets=(); segs=(); labels=()
 for entry in "$@"; do
+  seg=cm
+  if [[ $entry == *@fo ]]; then seg=fo; entry=${entry%@fo}; fi
   rev=${entry%%:*}
   sha=$(git rev-parse --short=12 "$rev^{commit}")
   preset=release; label=$sha
   if [[ $entry == *:* ]]; then preset=${entry#*:}; label=$sha:$preset; fi
-  shas+=("$sha"); presets+=("$preset"); labels+=("$label")
+  [[ $seg == fo ]] && label=$label@fo
+  shas+=("$sha"); presets+=("$preset"); segs+=("$seg"); labels+=("$label")
 done
 n=${#labels[@]}
 
 bench() { echo "$dir/${shas[$1]}/build/${presets[$1]}/apps/replay_bench"; }
-log() { echo "$dir/${shas[$1]}.log"; }
+log() { if [[ ${segs[$1]} == fo ]]; then echo "$dir/${shas[$1]}-fo.log"; else echo "$dir/${shas[$1]}.log"; fi; }
 
 case $cmd in
 prepare)
@@ -54,7 +61,8 @@ prepare)
     [[ -d $dir/$sha ]] || git worktree add --detach "$dir/$sha" "$sha" >/dev/null
     (cd "$dir/$sha" && cmake --preset "$preset" >/dev/null && cmake --build "build/$preset" -j --target replay_bench >/dev/null)
     if [[ ! -f $(log "$i") ]]; then
-      "$(bench "$i")" --save-log "$(log "$i")" --mode throughput --passes 1 --runs 1 | grep -E "^check:"
+      seg_arg=(); [[ ${segs[$i]} == fo ]] && seg_arg=(--segment fo)
+      "$(bench "$i")" "${seg_arg[@]}" --save-log "$(log "$i")" --mode throughput --passes 1 --runs 1 | grep -E "^check:"
     else
       "$(bench "$i")" --log "$(log "$i")" --mode throughput --passes 1 --runs 1 | grep -E "^check:"
     fi
@@ -87,7 +95,9 @@ run)
   {
     echo "# bench_compare: engine-only replay of the 09:15:00-09:15:12 burst, $n entries, $rounds rounds"
     echo "# Build: one git worktree per revision; REV = release preset (-O2 -g), REV:PRESET = that"
-    echo "# CMake preset of the revision (see its CMakePresets.json)."
+    echo "# CMake preset of the revision (see its CMakePresets.json). Entries ending in @fo replay the"
+    echo "# F&O sample (2,288 books, empty at 09:15), the others the cash market (607 books from the"
+    echo "# auction): compare ns/event only within a segment."
     echo
     echo "## Machine"
     scripts/machine_info.sh | grep -v -E "git_sha|git_dirty"
@@ -102,7 +112,7 @@ run)
     echo "  one number, the worst pass)"
     echo
     echo "## Summary"
-    printf "%-26s %9s %17s %11s %7s %7s %7s %9s  %s\n" entry "ns/event" "round range" "allocs c/w" p50 p99 p99.9 "cold p99" subject
+    printf "%-29s %9s %17s %11s %7s %7s %7s %9s  %s\n" entry "ns/event" "round range" "allocs c/w" p50 p99 p99.9 "cold p99" subject
     for ((i = 0; i < n; i++)); do
       if grep -h "^check:" "$raw/$i".* | grep -qv PASS; then echo "${labels[$i]}: CHECK FAILED"; fi
       vals=$(awk '/median pass, [0-9]+ runs/ {print $NF}' "$raw/$i".t*)
@@ -114,7 +124,7 @@ run)
       warm=$(awk '/warm:/ {w=1} w && /all events/ {print $4, $6, $7; exit}' "$raw/$i.lat")
       cold=$(awk '/cold:/ {c=1} c && /all events/ {print $6; exit}' "$raw/$i.lat")
       # shellcheck disable=SC2086 # $warm is three columns
-      printf "%-26s %9s %17s %11s %7s %7s %7s %9s  %s\n" "${labels[$i]}" "$med" "$lo .. $hi" "$allocs" $warm "$cold" \
+      printf "%-29s %9s %17s %11s %7s %7s %7s %9s  %s\n" "${labels[$i]}" "$med" "$lo .. $hi" "$allocs" $warm "$cold" \
         "$(git log -1 --format=%s "${shas[$i]}" | cut -c1-50)"
     done
     for ((i = 0; i < n; i++)); do

@@ -138,6 +138,8 @@ run_mutant "two legs in one book allowed"        "$MULTI" "if (legs[j].book == l
 run_mutant "oracle: multi-leg units in shares"   "$ORACLE" "const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;" "const Qty units = g;"
 run_mutant "F&O M: multi-leg units in shares"    "$MODE_M" "const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;" "const Qty units = g;"
 run_mutant "F&O M: legs sent as lone IOCs"       "$MODE_M" "} else if (current_leg_ && rules_.multi_leg) {" "} else if (false) {"
+# F&O report (Stage 5.5): the end-of-window books behind tests/golden/fo-book-end.csv
+run_mutant "F&O: end books never hashed"         "$ORACLE" "hash_each_book(r_.book_hash_at_end_by_instrument, r_.resting_at_end_by_instrument);" "/* end books not hashed */"
 
 restore
 ok=1

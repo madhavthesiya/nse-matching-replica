@@ -14,8 +14,13 @@ and that each result also equals the C++ engine's, through the golden files in
 tests/golden/ (same FNV-1a hashes, computed here independently).
 
 Usage: check.py [--data-dir DIR] [--golden DIR] [--all] [INSTRUMENT ...]
+       check.py --segment fo [--data-dir DIR] [--golden DIR] [CONTRACT ...]
 INSTRUMENT is SYMBOL-SERIES, e.g. ACC-EQ. --all checks every instrument in the golden
-files: every auction, every non-empty 09:15 book, every instrument with NSE trades. Standard library only.
+files: every auction, every non-empty 09:15 book, every instrument with NSE trades.
+--segment fo replays the whole F&O sample (every contract at once, since a multi-leg order
+spans several) and checks every contract's trades and every book at the window's end;
+CONTRACT names, if given, limit the contracts whose trades are reported (the books are always
+all checked). Standard library only.
 """
 
 import argparse
@@ -23,6 +28,7 @@ import csv
 import os
 import sys
 from collections import defaultdict
+from math import gcd
 
 BUY, SELL = 0, 1  # the C++ Side enum values, used in the book hash
 FNV_OFFSET = 0xCBF29CE484222325
@@ -452,13 +458,293 @@ def nse_window_trades(replay, order_times):
     return out
 
 
+# ----------------------------------------------------------------------------- F&O
+# docs/data-format.md (F&O records and facts) and docs/rules/multi-leg-orders.md. The F&O
+# books start empty at 09:15; the disclosed field is not an iceberg; spread orders stay out
+# of the books; no market price band; a 2-leg or 3-leg order trades the same number of
+# whole-lot units on every leg, the most every leg's book can fill.
+
+class FoEv:
+    __slots__ = ("session", "id", "t", "side", "act", "inst", "under", "qty", "price", "mkt", "sl", "ioc", "comb")
+
+
+class FoTr(Tr):
+    __slots__ = ("under",)
+
+
+def load_fo(data_dir):
+    fo = os.path.join(data_dir, "raw", "fo", "FAO")
+    orders, trades = [], []
+
+    def contract(line, at):
+        # underlying, instrument, expiry, strike (paise), option type
+        return (symbol(line[at:at + 10]), line[at + 10:at + 16], line[at + 16:at + 25], int(line[at + 25:at + 33]),
+                line[at + 33:at + 35])
+
+    with open(os.path.join(fo, "FAO_Orders_DDMMYYYY_XX.txt")) as f:
+        for line in f:
+            if "NSETEST" in line[38:48]:
+                continue
+            e = FoEv()
+            e.session = line[0:2]
+            e.id = int(line[6:22])
+            e.t = int(line[22:36])
+            e.side = BUY if line[36] == "B" else SELL
+            e.act = line[37]
+            c = contract(line, 38)
+            e.under = c[0]
+            e.inst = "-".join(str(x) for x in c)
+            e.qty = int(line[81:89])
+            e.price = int(line[89:97])
+            e.mkt = line[105] == "Y"
+            e.sl = line[106] == "Y"
+            e.ioc = line[107] == "Y"
+            e.comb = line[108]
+            orders.append(e)
+    with open(os.path.join(fo, "FAO_Trades_DDMMYYYY_XX.txt")) as f:
+        for line in f:
+            if "NSETEST" in line[37:47]:
+                continue
+            t = FoTr()
+            t.session = line[0:2]
+            t.tid = int(line[6:23])
+            t.t = int(line[23:37])
+            c = contract(line, 37)
+            t.under = c[0]
+            t.inst = "-".join(str(x) for x in c)
+            t.price = int(line[72:80])
+            t.qty = int(line[80:88])
+            t.buy = int(line[88:104])
+            t.sell = int(line[106:122])
+            trades.append(t)
+    return orders, trades
+
+
+def read_fo_golden(golden_dir):
+    out = {}
+    for name in ("fo-mode-m", "fo-book-end"):
+        with open(os.path.join(golden_dir, name + ".csv")) as f:
+            out[name] = {row["instrument"]: row for row in csv.DictReader(f)}
+    return out
+
+
+class FoReplay:
+    """Every F&O contract at once, in file order: a multi-leg order spans 2 or 3 contracts."""
+
+    def __init__(self, orders, trades):
+        self.orders = orders
+        self.window_end = max(e.t for e in orders if e.session == "RM")
+        self.books = defaultdict(Book)
+        self.ours = defaultdict(list)  # contract -> (buy, sell, price, qty)
+        self.parked_sl = {}
+        self.share = {}  # (id, contract) -> what this leg may trade, set at the order's first leg
+        self.now = 0
+        # An order is classified by its first record (docs/data-format.md).
+        self.kind = {}
+        for e in orders:
+            self.kind.setdefault((e.id, e.inst), e.comb)
+        # Lot per underlying: the gcd of all its quantities (docs/data-format.md, fact 1).
+        self.lot = defaultdict(int)
+        for x in list(orders) + list(trades):
+            self.lot[x.under] = gcd(self.lot[x.under], x.qty)
+        self.cancel_time = {}
+        for e in orders:
+            if e.act == "3":
+                self.cancel_time.setdefault((e.id, e.inst), e.t)
+        self.nse_traded_at = defaultdict(list)
+        for t in trades:
+            self.nse_traded_at[(t.buy, t.inst)].append(t.t)
+            self.nse_traded_at[(t.sell, t.inst)].append(t.t)
+
+    def self_trade_walk(self, book, inst, side, limit, qty):
+        """As in CM (docs/rules/self-trade-prevention.md), per contract."""
+        for o in book.in_priority(1 - side):
+            if qty <= 0:
+                break
+            if limit is not None and (o.price > limit if side == BUY else o.price < limit):
+                break
+            c = self.cancel_time.get((o.id, inst))
+            traded = any(self.now <= t <= self.now + NSE_TRADE_LAG for t in self.nse_traded_at.get((o.id, inst), ()))
+            if c is not None and self.now <= c <= self.now + STP_WINDOW and not traded:
+                book.remove(o.id)
+            else:
+                qty -= o.qty
+
+    def record(self, inst, id_, side, fills):
+        for rid, q, p in fills:
+            self.ours[inst].append((id_, rid, p, q) if side == BUY else (rid, id_, p, q))
+
+    def submit(self, inst, id_, side, market, ioc, price, qty):
+        book = self.books[inst]
+        limit = None if market else price  # no market band in F&O
+        ioc = ioc or market
+        self.self_trade_walk(book, inst, side, limit, qty)
+        fills, left, _ = book.match(side, limit, qty, 0, 0)
+        self.record(inst, id_, side, fills)
+        if left > 0 and not ioc:
+            book.rest(Order(id_, side, limit, left, 0, left))
+
+    @staticmethod
+    def fillable(book, side, limit, qty):
+        """What an order would trade now: all of every opposite order its limit reaches."""
+        total = 0
+        for o in book.in_priority(1 - side):
+            if limit is not None and (o.price > limit if side == BUY else o.price < limit):
+                break
+            total += o.qty
+        return min(total, qty)
+
+    def plan_multi_leg(self, i):
+        first = self.orders[i]
+        legs = []
+        for e in self.orders[i:]:
+            if (e.id != first.id or e.t != first.t or e.act != "1" or e.session != "RM" or
+                    self.kind[(e.id, e.inst)] not in "23"):
+                break
+            legs.append(e)
+        g, lot = 0, 0
+        for e in legs:
+            g = gcd(g, e.qty)
+            lot = gcd(lot, self.lot[e.under])
+        units = g // lot if lot > 0 and g % lot == 0 else 0
+        done = units
+        if len({e.inst for e in legs}) != len(legs):
+            done = 0  # two legs in one book: never seen in the sample
+        for e in legs:
+            if units == 0:
+                break
+            limit = None if e.mkt else e.price
+            done = min(done, self.fillable(self.books[e.inst], e.side, limit, e.qty) // (e.qty // units))
+        for e in legs:
+            self.share[(e.id, e.inst)] = done * (e.qty // units) if units else 0
+
+    def leg(self, i, e):
+        key = (e.id, e.inst)
+        if key not in self.share:
+            self.plan_multi_leg(i)
+        share = self.share.pop(key)
+        fills, _, _ = self.books[e.inst].match(e.side, None if e.mkt else e.price, share, 0, 0)
+        self.record(e.inst, e.id, e.side, fills)  # the rest of the leg is cancelled
+
+    def modify(self, e):
+        book = self.books[e.inst]
+        o = book.orders[e.id]
+        if e.mkt or e.price == 0:
+            book.remove(e.id)
+            self.submit(e.inst, e.id, e.side, True, False, 0, e.qty)
+            return
+        if e.price == o.price and e.qty <= o.qty:  # keeps its place
+            o.qty = o.shown = e.qty
+            return
+        book.remove(e.id)
+        self.submit(e.inst, e.id, e.side, False, False, e.price, e.qty)
+
+    def run(self):
+        for i, e in enumerate(self.orders):
+            if e.session != "RM" or e.t >= self.window_end:
+                continue
+            key = (e.id, e.inst)
+            if self.kind[key] == "S":
+                continue  # spread orders: NSE's separate spread book
+            self.now = e.t
+            book = self.books[e.inst]
+            if e.act == "1":
+                if self.kind[key] in "23":
+                    self.leg(i, e)
+                elif key in self.parked_sl:  # NSE repeats the entry record when a stop-loss triggers
+                    p = self.parked_sl.pop(key)
+                    self.submit(e.inst, e.id, p.side, p.mkt or p.price == 0, p.ioc, p.price, p.qty)
+                elif e.sl:
+                    self.parked_sl[key] = e
+                else:
+                    self.submit(e.inst, e.id, e.side, e.mkt or e.price == 0, e.ioc, e.price, e.qty)
+            elif e.act == "4":
+                if e.id in book.orders:
+                    self.modify(e)
+                elif key in self.parked_sl:
+                    if not e.sl:  # the modify drops the trigger
+                        del self.parked_sl[key]
+                        self.submit(e.inst, e.id, e.side, e.mkt or e.price == 0, e.ioc, e.price, e.qty)
+                    else:
+                        self.parked_sl[key] = e
+            elif e.act == "3":
+                if e.id in book.orders:
+                    book.remove(e.id)
+                else:
+                    self.parked_sl.pop(key, None)
+
+    def nse_window_trades(self, trades):
+        """NSE's trades caused by events before the cut, per contract. F&O stamps a trade
+        with the jiffy of the event that caused it (docs/data-format.md), so a trade counts
+        when both orders have an event at or before it, the later of them before the cut."""
+        times = defaultdict(list)
+        for e in self.orders:
+            if e.act in "14":
+                times[(e.id, e.inst)].append(e.t)
+        out = defaultdict(list)
+        for t in sorted(trades, key=lambda t: (t.t, t.tid)):
+            if t.session != "RM" or t.t > self.window_end + TRADE_HORIZON:
+                continue
+            last = [max((x for x in times.get((oid, t.inst), ()) if x <= t.t), default=0) for oid in (t.buy, t.sell)]
+            if min(last) > 0 and max(last) < self.window_end:
+                out[t.inst].append((t.buy, t.sell, t.price, t.qty))
+        return out
+
+
+def fo_main(args):
+    orders, trades = load_fo(args.data_dir)
+    golden = read_fo_golden(args.golden)
+    r = FoReplay(orders, trades)
+    r.run()
+    theirs = r.nse_window_trades(trades)
+
+    names = sorted(set(theirs) | {k for k, v in r.ours.items() if v} | set(golden["fo-mode-m"]))
+    if args.instruments:
+        names = [n for n in names if n in args.instruments]
+    failures = 0
+    print(f"{'contract':<40} {'trades vs NSE':<16} {'vs C++ golden':<14}")
+    for name in names:
+        mine, nse = r.ours.get(name, []), theirs.get(name, [])
+        trades_ok = mine == nse
+        notes = []
+        gm = golden["fo-mode-m"].get(name)
+        cpp = (int(gm["our_trades"]), int(gm["our_trades_hash"], 16)) if gm else (0, FNV_OFFSET)
+        g_ok = (len(mine), fnv_all(mine)) == cpp and (gm is None or int(gm["nse_trades"]) == len(nse))
+        if not g_ok:
+            notes.append(f"C++ has {cpp[0]} trades, NSE {gm['nse_trades'] if gm else 0}")
+        if not trades_ok:
+            first = next((i for i, (a, b) in enumerate(zip(mine, nse)) if a != b), min(len(mine), len(nse)))
+            notes.append(f"differ at #{first}")
+        failures += not (trades_ok and g_ok)
+        print(f"{name:<40} {str(len(nse)) + (' same' if trades_ok else ' DIFFER'):<16} "
+              f"{'same' if g_ok else 'DIFFERS':<14} {'; '.join(notes)}")
+
+    # Every book at the window's end, against NSE's (Mode O, fo-book-end.csv).
+    books_bad = []
+    book_names = set(golden["fo-book-end"]) | {k for k, b in r.books.items() if b.orders}
+    for name in sorted(book_names):
+        mine = r.books[name].snapshot_hash() if name in r.books else (0, FNV_OFFSET)
+        gb = golden["fo-book-end"].get(name)
+        if (mine[0] or gb) and (not gb or (int(gb["resting_orders"]), int(gb["book_hash"], 16)) != mine):
+            books_bad.append(name)
+    for name in books_bad[:10]:
+        print(f"book at the window's end differs: {name}")
+    total_trades = sum(len(v) for v in theirs.values())
+    print(f"\n{len(names)} contracts with trades checked ({total_trades} NSE trades), {failures} failing")
+    print(f"{len(book_names)} non-empty books at the window's end, {len(books_bad)} differ from NSE's (Mode O)")
+    return 1 if failures or books_bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data-dir", default=os.environ.get("NSE_DATA_DIR", os.path.expanduser("~/data/nse")))
     ap.add_argument("--golden", default=os.path.join(os.path.dirname(__file__), "..", "..", "tests", "golden"))
+    ap.add_argument("--segment", choices=("cm", "fo"), default="cm")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("instruments", nargs="*")
     args = ap.parse_args()
+    if args.segment == "fo":
+        return fo_main(args)
 
     orders, trades, prev_close = load(args.data_dir)
     golden = read_golden(args.golden)
