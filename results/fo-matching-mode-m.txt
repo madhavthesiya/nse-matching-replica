@@ -1,16 +1,16 @@
 # replicate --segment fo --mode M output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public F&O sample (10 Apr 2024, one of NSE's split files), sha256-verified by scripts/fetch_data.sh
-# Engine commit: 0b1f2ab1d2c9
+# Engine commit: 36a0f7653c6e
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-14T05:27:29Z",
-  "git_sha": "0b1f2ab1d2c9",
+  "timestamp_utc": "2026-12-14T06:23:55Z",
+  "git_sha": "36a0f7653c6e",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
-  "mem_total_kb": 7835312,
+  "mem_total_kb": 7835316,
   "tsc_flags": "constant_tsc nonstop_tsc",
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
@@ -22,7 +22,7 @@
 
 Mode M (matching replay): our engine decides every regular-market trade
 segment: F&O (books start empty at 09:15, no pre-open)
-replay time: 1481 ms (includes the lockstep oracle)
+replay time: 852 ms (includes the lockstep oracle)
 rules: self-trade prevention on; market price protection off (F&O shows none)
 rules: multi-leg orders by the multi-leg rule
 

@@ -1,0 +1,67 @@
+# Stage 5.4/5.5: multi-leg orders in the differential fuzz (OrderBook vs ReferenceBook)
+# Code commit: 36a0f7653c6eebcdf09538e951065fb3d5ac5e65
+# Build: release preset (-O2 -g -DNDEBUG), gcc
+
+## Machine
+{
+  "timestamp_utc": "2026-12-14T06:22:53Z",
+  "git_sha": "36a0f7653c6e",
+  "git_dirty": false,
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835316,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Differential: 20 seeds x 500,000 commands over 4 books, 10% of them 2-leg or 3-leg orders
+$ ./build/release/apps/diff_fuzz --books 4 --multi-leg-pct 10 --seeds 20 --first-seed 1000 --commands 500000
+seed 1000 multi-leg: 49817 orders, 2339 all units, 217 some units
+seed 1000 ok: 500000 commands, 282396 trades, 10325 rejects, 211683 cancels, 93257 modifies, max book 493
+seed 1001 multi-leg: 50020 orders, 2163 all units, 256 some units
+seed 1001 ok: 500000 commands, 274620 trades, 10208 rejects, 214333 cancels, 92522 modifies, max book 509
+seed 1002 multi-leg: 49941 orders, 2252 all units, 236 some units
+seed 1002 ok: 500000 commands, 274623 trades, 10157 rejects, 213685 cancels, 93209 modifies, max book 495
+seed 1003 multi-leg: 49935 orders, 2285 all units, 225 some units
+seed 1003 ok: 500000 commands, 279404 trades, 10431 rejects, 212376 cancels, 93233 modifies, max book 487
+seed 1004 multi-leg: 49896 orders, 2147 all units, 248 some units
+seed 1004 ok: 500000 commands, 272815 trades, 10203 rejects, 213828 cancels, 92452 modifies, max book 484
+seed 1005 multi-leg: 49951 orders, 2298 all units, 263 some units
+seed 1005 ok: 500000 commands, 282240 trades, 10402 rejects, 212311 cancels, 93299 modifies, max book 490
+seed 1006 multi-leg: 49727 orders, 2199 all units, 241 some units
+seed 1006 ok: 500000 commands, 276517 trades, 10302 rejects, 213959 cancels, 92709 modifies, max book 504
+seed 1007 multi-leg: 50046 orders, 2202 all units, 227 some units
+seed 1007 ok: 500000 commands, 279802 trades, 10127 rejects, 213324 cancels, 92353 modifies, max book 527
+seed 1008 multi-leg: 50254 orders, 2214 all units, 248 some units
+seed 1008 ok: 500000 commands, 280953 trades, 10226 rejects, 214152 cancels, 92367 modifies, max book 487
+seed 1009 multi-leg: 50144 orders, 2245 all units, 243 some units
+seed 1009 ok: 500000 commands, 273567 trades, 10183 rejects, 213763 cancels, 92252 modifies, max book 482
+seed 1010 multi-leg: 49861 orders, 2209 all units, 232 some units
+seed 1010 ok: 500000 commands, 269387 trades, 10121 rejects, 213857 cancels, 92847 modifies, max book 469
+seed 1011 multi-leg: 50404 orders, 2190 all units, 238 some units
+seed 1011 ok: 500000 commands, 270049 trades, 10286 rejects, 215509 cancels, 92430 modifies, max book 473
+seed 1012 multi-leg: 50335 orders, 2339 all units, 198 some units
+seed 1012 ok: 500000 commands, 280629 trades, 10278 rejects, 212246 cancels, 93475 modifies, max book 507
+seed 1013 multi-leg: 50198 orders, 2192 all units, 221 some units
+seed 1013 ok: 500000 commands, 277742 trades, 10334 rejects, 213159 cancels, 92966 modifies, max book 482
+seed 1014 multi-leg: 50020 orders, 2279 all units, 261 some units
+seed 1014 ok: 500000 commands, 276686 trades, 10273 rejects, 213061 cancels, 92691 modifies, max book 504
+seed 1015 multi-leg: 49821 orders, 2237 all units, 234 some units
+seed 1015 ok: 500000 commands, 274610 trades, 10208 rejects, 213538 cancels, 92853 modifies, max book 514
+seed 1016 multi-leg: 49751 orders, 2220 all units, 244 some units
+seed 1016 ok: 500000 commands, 279286 trades, 10387 rejects, 212651 cancels, 93304 modifies, max book 485
+seed 1017 multi-leg: 49733 orders, 2280 all units, 233 some units
+seed 1017 ok: 500000 commands, 278352 trades, 10331 rejects, 211939 cancels, 92899 modifies, max book 508
+seed 1018 multi-leg: 49930 orders, 2260 all units, 211 some units
+seed 1018 ok: 500000 commands, 271943 trades, 10182 rejects, 213517 cancels, 92743 modifies, max book 526
+seed 1019 multi-leg: 49861 orders, 2287 all units, 209 some units
+seed 1019 ok: 500000 commands, 274649 trades, 10260 rejects, 214211 cancels, 92372 modifies, max book 515
+ALL OK: 20 seeds, 10000000 commands, 5530270 trades, zero differences (61.4 s)
+
+## Totals over the 20 seeds (awk over the lines above)
+multi-leg orders 999645: every unit traded 44837, some units 4685, none 950123

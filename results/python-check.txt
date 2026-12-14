@@ -1,5 +1,5 @@
 # tools/python_check/check.py --all: an independent Python replication, compared with
-# NSE's trades and with the C++ golden files of the same run. Engine commit: 157886685db1
+# NSE's trades and with the C++ golden files of the same run. Engine commit: 36a0f7653c6e
 
 instrument       auction  09:15 book  trades vs NSE        vs C++ golden 
 20MICRONS-EQ     same     87          1 same               same           
