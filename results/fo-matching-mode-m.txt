@@ -1,12 +1,12 @@
 # replicate --segment fo --mode M output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public F&O sample (10 Apr 2024, one of NSE's split files), sha256-verified by scripts/fetch_data.sh
-# Engine commit: 96354e9c38aa
+# Engine commit: 0b1f2ab1d2c9
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-13T20:04:22Z",
-  "git_sha": "96354e9c38aa",
+  "timestamp_utc": "2026-12-14T05:27:29Z",
+  "git_sha": "0b1f2ab1d2c9",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
@@ -22,30 +22,33 @@
 
 Mode M (matching replay): our engine decides every regular-market trade
 segment: F&O (books start empty at 09:15, no pre-open)
-replay time: 1980 ms (includes the lockstep oracle)
+replay time: 1481 ms (includes the lockstep oracle)
 rules: self-trade prevention on; market price protection off (F&O shows none)
+rules: multi-leg orders by the multi-leg rule
 
 == Trades
   NSE trades in the window                         1384
-  matched before each instrument's first difference 513 (37.07%)
-  matched with re-sync                             1362 (98.41%)
+  matched before each instrument's first difference 1384 (100.00%)
+  matched with re-sync                             1384 (100.00%)
   instruments with NSE trades                      234
-    never diverged                                 116
+    never diverged                                 234
 
 == Trades by kind (NSE, matched before divergence, matched with re-sync)
-  plain limit, market and IOC orders only            1279      483     1279
+  plain limit, market and IOC orders only            1279     1279     1279
   involves an iceberg                                   0        0        0
-  involves a stop-loss order                            7        2        7
-  involves a multi-leg order                           98       28       76
-  multi-leg leg entries (each sent as an IOC order) 11273
+  involves a stop-loss order                            7        7        7
+  involves a multi-leg order                           98       98       98
+  multi-leg leg entries                            11273
+  multi-leg orders sent by the multi-leg rule      4714
+    traded at least one unit                       41
   spread-order records (kept out of the books)     1460
 
 == Events
   order events replayed                            299767
     with NSE trades                                1207
-    with our trades                                6896
-  identical (fills and book after)                 294056 (98.095%)
-  different fills                                  5711
+    with our trades                                1207
+  identical (fills and book after)                 299767 (100.000%)
+  different fills                                  0
   same fills, different book after                 0
   self-trade preventions applied (known exception) 0
     resting orders removed                         0
@@ -56,7 +59,7 @@ rules: self-trade prevention on; market price protection off (F&O shows none)
 == Differences by class (events, NSE trades in them)
   self-trade prevention (known exception)               0        0
   self-trade, incoming cancelled (inferred)             0        0
-  multi-leg order leg (all-or-none: PR 5.4)          5711       22
+  multi-leg order leg                                   0        0
   stop-loss order                                       0        0
   disclosed quantity (iceberg) involved                 0        0
   market order                                          0        0
@@ -66,8 +69,5 @@ rules: self-trade prevention on; market price protection off (F&O shows none)
   plain limit order or cancel (unexplained)             0        0
 
 == Examples
-  multi-leg order leg (all-or-none: PR 5.4) | 09:15:00.031 HINDUNILVR-OPTSTK-25Apr2024-226000-PE IOC entry 2400000000003170 sell 1200@2140 | ours: 2400000000001803/2400000000003170 1200@2150 | NSE: none
-  multi-leg order leg (all-or-none: PR 5.4) | 09:15:00.042 HINDALCO-FUTSTK-25Apr2024-0-FF IOC entry 2400000000004331 sell 1400@59630 | ours: 2400000000002784/2400000000004331 1400@59630 | NSE: none
-  multi-leg order leg (all-or-none: PR 5.4) | 09:15:00.042 HINDALCO-OPTSTK-25Apr2024-59000-CE IOC entry 2400000000004331 buy 1400@1850 | ours: 2400000000004331/2400000000001445 1400@1850 | NSE: none
 
 lockstep oracle S2: PASS (0 failures)
