@@ -1,9 +1,14 @@
 name: ci
 
+# Builds and tests. A change that touches only documentation or result files cannot change
+# what is built (no build or test reads them), so it skips this workflow; docs.yml checks its
+# links. A change that also touches anything else runs both.
 on:
   push:
     branches: [main]   # feature branches are checked through their pull request
+    paths-ignore: ['**/*.md', 'docs/**', 'results/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'results/**', 'LICENSE']
 
 jobs:
   build-and-test:
@@ -38,16 +43,6 @@ jobs:
       # Real NSE data never enters CI. Replication tests run on hand-built NSE days and,
       # for F&O, on a synthetic sample our engine writes in NSE's layout
       # (tests/unit/test_oracle_fo.cpp).
-
-  # Every relative link and #anchor in the markdown resolves (external links are checked by
-  # hand with --external, so a slow website cannot fail CI).
-  docs:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Check links
-        run: python3 -I scripts/check_links.py
 
   # The threads (SPSC ring, Version B receiver, recovery server) under ThreadSanitizer.
   # Only the threaded tests: TSan slows everything ~10x.
