@@ -221,13 +221,14 @@ separate spread book. The disclosed-quantity field is ignored (fact 2 above).
 - Every trade applies in the jiffy of the event that caused it (largest delay 0 jiffies).
 - 17,131 IOC remainders, all cancelled by a later cancel record.
 - 11,273 leg entry records. **5,711 times a leg was cancelled while its own book still held
-  orders at or better than its limit.** That fits "every leg fills, or none does"; PR 5.4
-  tests it.
+  orders at or better than its limit.** The legs are not separate orders: all 4,714 multi-leg
+  orders trade by one rule, the same number of whole-lot units on every leg, the most every
+  leg's book can fill ([rules/multi-leg-orders.md](rules/multi-leg-orders.md)).
 - 1,460 spread-order records kept out of the books; 0 trades name a spread leg.
 - 191 stop-loss orders wait for their trigger; 53 trigger through a repeated entry record.
 - The file is cut inside its last jiffy (09:15:12.524), so its 3 events are dropped.
 
 CI never sees NSE's data. Instead, `tests/unit/test_oracle_fo.cpp` writes a synthetic F&O
-sample: our engine matches random orders on three contracts, with 2-leg and spread orders
-mixed in, and every record goes through the F&O writer and `load_day`. Mode O must then rebuild
-each contract's book exactly as the engine left it.
+sample: our engine matches random orders on three contracts, with 2-leg, 3-leg and spread
+orders mixed in, and every record goes through the F&O writer and `load_day`. Mode O must then
+rebuild each contract's book exactly as the engine left it.

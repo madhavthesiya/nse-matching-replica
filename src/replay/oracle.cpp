@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <unordered_map>
 
 // How Mode O works
@@ -51,8 +52,10 @@
 // F&O (docs/data-format.md). No pre-open, so steps 1-2 find nothing and the books start
 // empty. Every order is named by (order number, contract): the legs of a 2-leg or 3-leg
 // order share one number, each leg on its own contract, and each is replayed as its own
-// IOC order. Spread orders are priced as the difference between their two legs and NSE
-// matches them in a separate spread book, so they are kept out of the regular books.
+// IOC order; each 2-leg and 3-leg order is also checked against the multi-leg rule
+// (docs/rules/multi-leg-orders.md). Spread orders are priced as the difference between
+// their two legs and NSE matches them in a separate spread book, so they are kept out of
+// the regular books.
 // The disclosed-quantity field is not an iceberg slice in F&O and is ignored.
 
 namespace nse::replay {
@@ -112,7 +115,7 @@ public:
     Oracle& operator=(const Oracle&) = delete;
 
     Oracle(const Day& day, const std::vector<BhavRow>& bhav, const OracleRules& rules = {})
-        : day_(day), rules_(rules), fo_(day.segment == Segment::Fo) {
+        : day_(day), rules_(rules), fo_(day.segment == Segment::Fo), lots_(infer_lot_sizes(day)) {
         const auto ticks = infer_tick_sizes(day);
         books_.reserve(day.instruments.size());
         for (std::size_t s = 0; s < day.instruments.size(); ++s) {
@@ -655,8 +658,82 @@ private:
         }
     }
 
+    // The multi-leg rule (docs/rules/multi-leg-orders.md), checked at an order's first leg
+    // against NSE's fills of all its legs. The legs' entry records come back to back in
+    // one jiffy (4,714 of 4,714 orders in the sample) and each leg is on its own contract,
+    // so the books seen here are the books each leg met. Worked out here on its own, from
+    // the oracle's books, not with the engine's multi_leg_units.
+    void check_multi_leg(std::size_t index) {
+        const OrderEvent& first = day_.orders[index];
+        const auto leg_entry = [&](const OrderEvent& o) {
+            return o.order_id == first.order_id && o.activity == Activity::Entry && o.time == first.time &&
+                   (o.combination == Combination::TwoLeg || o.combination == Combination::ThreeLeg);
+        };
+        if (index > 0 && leg_entry(day_.orders[index - 1])) {
+            return; // not the first leg
+        }
+        struct LegFacts {
+            Qty qty = 0;
+            Qty can = 0;    // what its book could fill at its limit, at most its quantity
+            Qty traded = 0; // what NSE's trades give it
+        };
+        std::vector<LegFacts> legs;
+        Qty g = 0;
+        Qty lot = 0;
+        for (std::size_t j = index; j < day_.orders.size() && leg_entry(day_.orders[j]); ++j) {
+            const OrderEvent& o = day_.orders[j];
+            LegFacts f;
+            f.qty = o.qty;
+            for (const RestingOrder& r : crossing(*books_[o.symbol], o.side, o.price)) {
+                f.can += r.qty;
+            }
+            f.can = std::min(f.can, o.qty);
+            if (const auto it = groups_.find(j); it != groups_.end()) {
+                for (const std::size_t k : it->second) {
+                    const TradeEvent& t = day_.trades[k];
+                    f.traded += t.buy_id == o.order_id || t.sell_id == o.order_id ? t.qty : 0;
+                }
+            }
+            legs.push_back(f);
+            g = std::gcd(g, o.qty);
+            lot = std::gcd(lot, lots_[o.symbol]);
+        }
+        ++r_.multi_leg_orders;
+        // One unit: each leg's share of the ratio, times one lot; without lots, one share.
+        const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;
+        Qty done = units;
+        Qty done_shares = g;
+        for (const LegFacts& f : legs) {
+            done = units > 0 ? std::min(done, f.can / (f.qty / units)) : 0;
+            done_shares = g > 0 ? std::min(done_shares, f.can / (f.qty / g)) : 0;
+        }
+        bool fits = true;
+        bool lot_decided = false;
+        bool not_independent = false;
+        for (const LegFacts& f : legs) {
+            const Qty expect = units > 0 ? done * (f.qty / units) : 0;
+            fits = fits && f.traded == expect;
+            lot_decided = lot_decided || (g > 0 && done_shares * (f.qty / g) != expect);
+            not_independent = not_independent || f.can > f.traded;
+        }
+        r_.multi_leg_full += units > 0 && done == units && fits;
+        r_.multi_leg_partial += done > 0 && done < units && fits;
+        r_.multi_leg_not_independent += not_independent && fits;
+        r_.multi_leg_lot_decided += lot_decided && fits;
+        if (!fits) {
+            ++r_.multi_leg_rule_failures;
+            problem(first.time, first.symbol,
+                    "note: multi-leg order " + std::to_string(first.order_id) +
+                        " traded other quantities than the multi-leg rule gives");
+        }
+    }
+
     void regular_event(std::size_t index) {
         const OrderEvent& e = day_.orders[index];
+        if (fo_ && e.activity == Activity::Entry &&
+            (e.combination == Combination::TwoLeg || e.combination == Combination::ThreeLeg)) {
+            check_multi_leg(index);
+        }
         OrderBook& book = *books_[e.symbol];
         const auto group_it = groups_.find(index);
         static const std::vector<std::size_t> kEmpty;
@@ -867,6 +944,7 @@ private:
     const Day& day_;
     OracleRules rules_;
     bool fo_; // the F&O segment
+    std::vector<Qty> lots_; // per instrument (1 in CM)
     OracleReport r_;
     NullListener listener_;
     std::vector<std::unique_ptr<OrderBook>> books_;

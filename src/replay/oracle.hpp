@@ -91,7 +91,19 @@ struct OracleReport {
     // --- F&O only (docs/data-format.md) -----------------------------------------
     std::size_t multi_leg_entries = 0;     // entry records of 2-leg and 3-leg order legs
     std::size_t legs_stopped_crossing = 0; // a leg's IOC remainder although its book still
-                                           // crossed: all-or-none evidence for PR 5.4
+                                           // crossed (the multi-leg rule's doing)
+    // The multi-leg rule (docs/rules/multi-leg-orders.md), checked against NSE's own fills,
+    // one order at a time at its first leg: every leg trades the same whole number of
+    // units, the most that every leg's book can fill at its limit (a unit = the legs'
+    // quantity ratio times one lot).
+    std::size_t multi_leg_orders = 0;
+    std::size_t multi_leg_full = 0;          // traded every unit
+    std::size_t multi_leg_partial = 0;       // traded some units, not all
+    std::size_t multi_leg_rule_failures = 0; // NSE's fills differ from the rule (should be 0)
+    // Orders whose outcome tells the candidate rules apart (each is what NSE did and
+    // the other rule would not have done):
+    std::size_t multi_leg_not_independent = 0; // a leg could trade alone, but the order didn't
+    std::size_t multi_leg_lot_decided = 0;     // without whole lots the rule gives other fills
     std::size_t spread_records = 0;        // spread-order records, kept out of the books
     std::size_t spread_fills = 0;          // trades naming a spread leg (none in the sample)
 

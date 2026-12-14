@@ -1,16 +1,16 @@
 # replicate --segment fo --mode O output (derived counts only; no raw NSE records)
 # Build: release preset. Data: NSE public F&O sample (10 Apr 2024, one of NSE's split files), sha256-verified by scripts/fetch_data.sh
-# Engine commit: 79240c7b1e81
+# Engine commit: 0b1f2ab1d2c9
 # Replay times are wall-clock on a shared laptop (WSL2), not benchmarks.
 
 ## Machine
 {
-  "timestamp_utc": "2026-12-13T18:32:37Z",
-  "git_sha": "79240c7b1e81",
+  "timestamp_utc": "2026-12-14T05:27:33Z",
+  "git_sha": "0b1f2ab1d2c9",
   "git_dirty": false,
   "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
   "logical_cpus": 18,
-  "mem_total_kb": 7835320,
+  "mem_total_kb": 7835312,
   "tsc_flags": "constant_tsc nonstop_tsc",
   "os": "Ubuntu 24.04.4 LTS",
   "kernel": "6.6.87.2-microsoft-standard-WSL2",
@@ -22,12 +22,19 @@
 
 Mode O (oracle replay): NSE's own trades applied to our books
 segment: F&O (books start empty at 09:15, no pre-open)
-replay time: 333 ms
+replay time: 305 ms
 window end (last regular-market jiffy, dropped): 09:15:12.524
 
 == F&O orders
   multi-leg entry records (2-leg and 3-leg legs)   11273
     leg stopped while its book still crossed       5711
+  multi-leg orders (rules/multi-leg-orders.md)     4714
+    traded nothing                                 4673
+    traded every unit                              6
+    traded some units, not all (not all-or-none)   35
+    a leg could trade alone, the order didn't      4047
+    whole lots decide the fills                    8
+    fills differ from the multi-leg rule           0
   spread-order records (kept out of the books)     1460
     trades with a spread leg                       0
 

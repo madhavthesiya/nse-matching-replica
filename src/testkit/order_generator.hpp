@@ -80,6 +80,11 @@ public:
     // The next command. book_size is the number of resting orders right now.
     Command next(std::size_t book_size);
 
+    // One leg of a multi-leg order on this book: an IOC order with a random side, priced
+    // like any other order here (crossing_pct of them aggressive). Legs never rest, so
+    // the generator doesn't track them.
+    NewOrder leg(OrderId id, Qty qty);
+
     // Forget orders that are no longer resting, so cancels and modifies mostly hit
     // live orders. is_live answers for the current book.
     void prune(const std::function<bool(OrderId)>& is_live);

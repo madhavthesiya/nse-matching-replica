@@ -11,6 +11,7 @@ add_executable(unit_tests
   unit/test_order_book.cpp
   unit/test_invariants.cpp
   unit/test_differential.cpp
+  unit/test_multi_leg.cpp
   unit/test_nse_parse.cpp
   unit/test_nse_day.cpp
   unit/test_oracle_ops.cpp

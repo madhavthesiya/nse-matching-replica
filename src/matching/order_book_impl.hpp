@@ -36,30 +36,35 @@ BasicOrderBook<L>::BasicOrderBook(L& listener, Price tick_size) : listener_(list
 // ---------------------------------------------------------------------------
 
 template <class L>
-void BasicOrderBook<L>::add(const NewOrder& o) {
+std::optional<RejectReason> BasicOrderBook<L>::refusal(const NewOrder& o) const {
     const bool is_market = o.type == OrderType::Market;
     if (o.qty <= 0) {
-        listener_.on_rejected(o.id, RejectReason::NonPositiveQty);
-        return;
+        return RejectReason::NonPositiveQty;
     }
     if (!is_market && o.price <= 0) {
-        listener_.on_rejected(o.id, RejectReason::NonPositivePrice);
-        return;
+        return RejectReason::NonPositivePrice;
     }
     if (!is_market && o.price % tick_ != 0) {
-        listener_.on_rejected(o.id, RejectReason::OffTick);
-        return;
+        return RejectReason::OffTick;
     }
     if (o.disclosed < 0) {
-        listener_.on_rejected(o.id, RejectReason::NegativeDisclosedQty);
-        return;
+        return RejectReason::NegativeDisclosedQty;
     }
     if (index_.contains(o.id)) {
-        listener_.on_rejected(o.id, RejectReason::DuplicateId);
+        return RejectReason::DuplicateId;
+    }
+    return std::nullopt;
+}
+
+template <class L>
+void BasicOrderBook<L>::add(const NewOrder& o) {
+    if (const auto why = refusal(o)) {
+        listener_.on_rejected(o.id, *why);
         return;
     }
 
     listener_.on_accepted(o.id);
+    const bool is_market = o.type == OrderType::Market;
     Incoming in{o.id, o.side, is_market, o.price, o.qty, o.disclosed, o.disclosed};
     match(in);
     if (in.qty > 0) {
@@ -74,6 +79,26 @@ void BasicOrderBook<L>::add(const NewOrder& o) {
             listener_.on_cancelled(o.id, in.qty, CancelReason::MarketRemainder);
             break;
         }
+    }
+    debug_check();
+}
+
+// A leg of a multi-leg order (docs/rules/multi-leg-orders.md). The caller has already
+// decided how much every leg trades; this leg trades that much and cancels the rest.
+template <class L>
+void BasicOrderBook<L>::add_leg(const NewOrder& o, Qty max_fill) {
+    if (const auto why = refusal(o)) {
+        listener_.on_rejected(o.id, *why);
+        return;
+    }
+
+    listener_.on_accepted(o.id);
+    const Qty to_fill = std::clamp<Qty>(max_fill, 0, o.qty);
+    Incoming in{o.id, o.side, o.type == OrderType::Market, o.price, to_fill, 0, 0};
+    match(in);
+    const Qty left = o.qty - to_fill + in.qty;
+    if (left > 0) {
+        listener_.on_cancelled(o.id, left, CancelReason::IocRemainder);
     }
     debug_check();
 }
@@ -158,6 +183,27 @@ template <class L>
 Qty BasicOrderBook<L>::shown(OrderId id) const {
     const Order* found = index_.find(id);
     return found == nullptr ? 0 : found->shown;
+}
+
+// match() keeps trading at a level until the incoming order is done or the level is
+// empty (an iceberg's next slice joins the same level), so every level the order
+// crosses can give its whole total.
+template <class L>
+Qty BasicOrderBook<L>::fillable(const NewOrder& o) const {
+    if (refusal(o)) {
+        return 0;
+    }
+    const bool is_market = o.type == OrderType::Market;
+    const Levels& book = levels(opposite(o.side));
+    Qty total = 0;
+    for (std::size_t i = 0; i < book.size() && total < o.qty; ++i) {
+        const Level& level = book.level(i);
+        if (!is_market && !detail::crosses(o.side, o.price, level.price)) {
+            break;
+        }
+        total += level.total_qty;
+    }
+    return std::min(total, o.qty);
 }
 
 // ---------------------------------------------------------------------------

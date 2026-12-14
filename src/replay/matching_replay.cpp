@@ -1,11 +1,13 @@
 #include "replay/matching_replay.hpp"
 
 #include "matching/event_recorder.hpp"
+#include "matching/multi_leg.hpp"
 #include "matching/order_book.hpp"
 #include "nse/parse.hpp"
 
 #include <algorithm>
 #include <memory>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -17,7 +19,7 @@ const char* to_string(MismatchClass c) {
     switch (c) {
     case MismatchClass::SelfTrade: return "self-trade prevention (known exception)";
     case MismatchClass::SelfTradeIncoming: return "self-trade, incoming cancelled (inferred)";
-    case MismatchClass::MultiLeg: return "multi-leg order leg (all-or-none: PR 5.4)";
+    case MismatchClass::MultiLeg: return "multi-leg order leg";
     case MismatchClass::StopLoss: return "stop-loss order";
     case MismatchClass::DisclosedQty: return "disclosed quantity (iceberg) involved";
     case MismatchClass::MarketOrder: return "market order";
@@ -113,7 +115,7 @@ public:
     MatchingReplay(const Day& day, const std::vector<BhavRow>& bhav, const MatchingRules& rules,
                    std::vector<EngineCommand>* log)
         : day_(day), rules_(rules), fo_(day.segment == Segment::Fo), oracle_(day, bhav),
-          ticks_(infer_tick_sizes(day)), log_(log) {
+          ticks_(infer_tick_sizes(day)), lots_(infer_lot_sizes(day)), log_(log) {
         for (const OrderEvent& o : day.orders) {
             const OrderKey key{o.order_id, o.symbol};
             if (disclosed(o) > 0 && disclosed(o) < o.qty) {
@@ -237,8 +239,8 @@ private:
     // cancel record is the only evidence available: the files carry no client IDs.
     void prevent_self_trades(OrderBook& book, OrderId id, Side side, bool market, Price price, Qty qty,
                              Jiffies time, const std::unordered_set<OrderId>& nse_parties) {
-        // A multi-leg leg stopped early is all-or-none's doing, not a self-trade (Mode O
-        // counts those legs apart too).
+        // A multi-leg leg stopped early is the multi-leg rule's doing, not a self-trade
+        // (Mode O counts those legs apart too).
         if (!rules_.self_trade_prevention || current_leg_) {
             return;
         }
@@ -347,6 +349,49 @@ private:
         }
     }
 
+    // A multi-leg order (docs/rules/multi-leg-orders.md), at its first leg: the engine
+    // works out for all legs at once how many units the order trades; each leg's share is
+    // kept for its own record. The legs' entry records come back to back in one jiffy.
+    void plan_multi_leg(std::size_t index) {
+        const OrderEvent& first = day_.orders[index];
+        std::vector<Leg<OrderBook>> legs;
+        std::vector<OrderKey> keys;
+        Qty g = 0;
+        Qty lot = 0;
+        for (std::size_t j = index; j < day_.orders.size(); ++j) {
+            const OrderEvent& o = day_.orders[j];
+            if (o.order_id != first.order_id || o.time != first.time || o.activity != Activity::Entry ||
+                !multi_leg_.contains({o.order_id, o.symbol})) {
+                break;
+            }
+            legs.push_back({books_[o.symbol].get(), NewOrder{o.order_id, o.side, OrderType::Ioc, o.price, o.qty}});
+            keys.push_back({o.order_id, o.symbol});
+            g = std::gcd(g, o.qty);
+            lot = std::gcd(lot, lots_[o.symbol]);
+        }
+        // One unit is every leg's share of the quantity ratio, in whole lots.
+        const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;
+        const Qty done = multi_leg_units<OrderBook>(legs, units);
+        for (std::size_t i = 0; i < legs.size(); ++i) {
+            leg_share_[keys[i]] = units > 0 ? done * (legs[i].order.qty / units) : 0;
+        }
+        ++r_.multi_leg_orders;
+        r_.multi_leg_orders_traded += done > 0;
+    }
+
+    void submit_leg(OrderBook& book, std::size_t index) {
+        const OrderEvent& e = day_.orders[index];
+        const OrderKey key{e.order_id, e.symbol};
+        if (!leg_share_.contains(key)) {
+            plan_multi_leg(index);
+        }
+        const Qty share = leg_share_[key];
+        leg_share_.erase(key);
+        const NewOrder o{e.order_id, e.side, OrderType::Ioc, e.price, e.qty};
+        book.add_leg(o, share);
+        log({.op = EngineCommand::Op::AddLeg, .symbol = current_symbol_, .order = o, .qty = share});
+    }
+
     void event(std::size_t index) {
         const OrderEvent& e = day_.orders[index];
         const SymbolId s = e.symbol;
@@ -391,6 +436,8 @@ private:
                     submit(book, e.order_id, p.side, p.market, p.ioc, p.price, p.qty, p.disclosed);
                 } else if (e.stop_loss) {
                     parked_[key] = ParkedStop{e.side, e.price, e.qty, e.market, e.ioc, dq};
+                } else if (current_leg_ && rules_.multi_leg) {
+                    submit_leg(book, index);
                 } else {
                     submit(book, e.order_id, e.side, e.market, e.ioc, e.price, e.qty, dq);
                 }
@@ -589,6 +636,8 @@ private:
     KeySet stop_loss_; // entered with a trigger at any point
     KeySet multi_leg_; // F&O: legs of 2-leg and 3-leg orders
     KeySet spread_;    // F&O: spread-order legs
+    std::vector<Qty> lots_;                                     // per instrument (1 in CM)
+    std::unordered_map<OrderKey, Qty, OrderKeyHash> leg_share_; // legs planned, not yet sent
 
     TradeKind kind_of(const Fill& f, SymbolId s) const {
         const auto either = [&](const KeySet& set) {

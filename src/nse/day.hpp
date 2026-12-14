@@ -71,6 +71,11 @@ std::string contract_series(const Contract& contract);
 // 5 paise if every order and trade price is a multiple of 5, otherwise 1 paisa.
 std::vector<Price> infer_tick_sizes(const Day& day);
 
+// F&O lot size per instrument, inferred from the data (docs/data-format.md): the gcd of
+// every order and trade quantity of its underlying (futures and options agree for 28 of
+// 28 underlyings). CM: 1 for every instrument.
+std::vector<Qty> infer_lot_sizes(const Day& day);
+
 // The usual locations under a data directory laid out by scripts/fetch_data.sh.
 struct DataFiles {
     std::filesystem::path orders;

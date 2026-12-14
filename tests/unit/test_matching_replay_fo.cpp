@@ -1,9 +1,9 @@
 // Mode M (matching replay) on F&O days.
 //
 // Part 1: one hand-built day per rule the F&O adapter adds (src/replay/matching_replay.hpp):
-// the disclosed-quantity field is ignored, spread orders stay out of the books, each leg of
-// a multi-leg order is an IOC order whose difference is classified as multi-leg (never as a
-// self-trade), and no market price band applies.
+// the disclosed-quantity field is ignored, spread orders stay out of the books, a multi-leg
+// order follows the multi-leg rule (and with the rule off, a leg's difference is classified
+// as multi-leg, never as a self-trade), and no market price band applies.
 //
 // Part 2: the synthetic F&O sample (fo_sample.hpp). Our engine wrote it, so Mode M must
 // reproduce every trade and every book, legs and spreads included.
@@ -114,27 +114,100 @@ TEST_CASE("Mode M F&O: each leg of a multi-leg order is an IOC order on its own 
     CHECK(of_kind(r.trades_matched_by_kind, TradeKind::MultiLeg) == 2);
 }
 
-TEST_CASE("Mode M F&O: a leg NSE stops is a multi-leg difference, not a self-trade",
+TEST_CASE("Mode M F&O: a leg that can't fill stops the whole multi-leg order", "[matching][fo]") {
+    // docs/rules/multi-leg-orders.md. The call leg can't fill, so NSE fills neither leg.
+    // Order 1 is cancelled 2 jiffies later: to the self-trade rule that looks like the
+    // same client, so legs must stay out of the self-trade walk.
+    const auto build = [] {
+        FoDay d;
+        const SymbolId fut = d.contract(kFut);
+        const SymbolId call = d.contract(kCall);
+        d.rm(0, 1, fut, Activity::Entry, Side::Sell, 550, 146'000);
+        d.rm(1, 2, call, Activity::Entry, Side::Sell, 550, 3'100);
+        d.rm(10, 10, fut, Activity::Entry, Side::Buy, 550, 146'000, Combination::TwoLeg);
+        d.rm(10, 10, call, Activity::Entry, Side::Buy, 550, 3'000, Combination::TwoLeg);
+        d.rm(10, 10, fut, Activity::Cancel, Side::Buy, 550, 146'000, Combination::TwoLeg);
+        d.rm(10, 10, call, Activity::Cancel, Side::Buy, 550, 3'000, Combination::TwoLeg);
+        d.rm(12, 1, fut, Activity::Cancel, Side::Sell, 550, 146'000);
+        return d;
+    };
+    FoDay with_rule = build();
+    const MatchingReport r = run(with_rule);
+    INFO(first_example(r));
+    CHECK(all_matched(r));
+    CHECK(r.multi_leg_orders == 1);
+    CHECK(r.multi_leg_orders_traded == 0);
+    CHECK(r.events_with_our_trades == 0);
+    CHECK(r.self_trade_events == 0);
+    CHECK(r.engine_rejections == 0);
+
+    // Without the rule each leg is its own IOC: the future leg fills, a multi-leg
+    // difference (never taken for a self-trade).
+    FoDay without = build();
+    const MatchingReport lone = run(without, {.multi_leg = false});
+    INFO(first_example(lone));
+    CHECK(lone.events_fill_mismatch == 1);
+    CHECK(of_class(lone, MismatchClass::MultiLeg) == 1);
+    CHECK(lone.self_trade_events == 0);
+    CHECK(lone.oracle.s2_failures() == 0);
+}
+
+TEST_CASE("Mode M F&O: a multi-leg order trades what its shortest leg can, on every leg",
           "[matching][fo]") {
+    // The sample's KOTAKBANK order, scaled to HDFCBANK's lot of 550: 8 lots on each leg;
+    // the books can fill 2, 10 and 1 lots, so every leg trades 1 lot (not all-or-none).
     FoDay d;
     const SymbolId fut = d.contract(kFut);
+    const SymbolId far = d.contract(kFarFut);
     const SymbolId call = d.contract(kCall);
-    d.rm(0, 1, fut, Activity::Entry, Side::Sell, 550, 146'000);
-    d.rm(1, 2, call, Activity::Entry, Side::Sell, 550, 3'100);
-    // The call leg can't fill, so NSE fills neither leg (all-or-none, PR 5.4). Order 1 is
-    // cancelled 2 jiffies later: to the self-trade rule that looks like the same client.
-    d.rm(10, 10, fut, Activity::Entry, Side::Buy, 550, 146'000, Combination::TwoLeg);
-    d.rm(10, 10, call, Activity::Entry, Side::Buy, 550, 3'000, Combination::TwoLeg);
-    d.rm(11, 10, fut, Activity::Cancel, Side::Buy, 550, 146'000, Combination::TwoLeg);
-    d.rm(11, 10, call, Activity::Cancel, Side::Buy, 550, 3'000, Combination::TwoLeg);
-    d.rm(12, 1, fut, Activity::Cancel, Side::Sell, 550, 146'000);
+    d.rm(0, 1, fut, Activity::Entry, Side::Buy, 1'100, 146'000);
+    d.rm(1, 2, far, Activity::Entry, Side::Sell, 5'500, 147'000);
+    d.rm(2, 3, call, Activity::Entry, Side::Buy, 550, 3'000);
+    d.rm(10, 10, fut, Activity::Entry, Side::Sell, 4'400, 146'000, Combination::ThreeLeg);
+    d.rm(10, 10, far, Activity::Entry, Side::Buy, 4'400, 147'100, Combination::ThreeLeg);
+    d.rm(10, 10, call, Activity::Entry, Side::Sell, 4'400, 3'000, Combination::ThreeLeg);
+    d.trade(10, fut, 1, 10, 550, 146'000);
+    d.trade(10, far, 10, 2, 550, 147'000);
+    d.trade(10, call, 3, 10, 550, 3'000);
+    d.rm(10, 10, fut, Activity::Cancel, Side::Sell, 3'850, 146'000, Combination::ThreeLeg);
+    d.rm(10, 10, far, Activity::Cancel, Side::Buy, 3'850, 147'100, Combination::ThreeLeg);
+    d.rm(10, 10, call, Activity::Cancel, Side::Sell, 3'850, 3'000, Combination::ThreeLeg);
     const MatchingReport r = run(d);
     INFO(first_example(r));
-    CHECK(r.events_fill_mismatch == 1); // our future leg fills
-    CHECK(of_class(r, MismatchClass::MultiLeg) == 1);
-    CHECK(r.self_trade_events == 0);
-    CHECK(r.oracle.s2_failures() == 0);
-    CHECK(r.engine_rejections == 0);
+    CHECK(all_matched(r));
+    CHECK(r.trades_matched == 3);
+    CHECK(r.multi_leg_orders_traded == 1);
+    CHECK(r.oracle.multi_leg_partial == 1);
+    CHECK(r.oracle.multi_leg_rule_failures == 0);
+}
+
+TEST_CASE("Mode M F&O: legs keep their quantity ratio in whole lots", "[matching][fo]") {
+    // The sample's HINDALCO 1:2:1 order: 2,800 / 5,600 / 2,800 with a lot of 1,400, so
+    // 2 units of 1,400 / 2,800 / 1,400. The middle book has 1,400, half a unit: NSE
+    // trades nothing. Counted in shares (no lots), 700 / 1,400 / 700 would trade.
+    const Contract c59{"HINDALCO", "OPTSTK", "25Apr2024", 59'000, "CE"};
+    const Contract c61{"HINDALCO", "OPTSTK", "25Apr2024", 61'000, "CE"};
+    const Contract c63{"HINDALCO", "OPTSTK", "25Apr2024", 63'000, "CE"};
+    FoDay d;
+    d.contract(kFut); // symbol 0, where FoDay::end() puts its 1-share order
+    const SymbolId a = d.contract(c59);
+    const SymbolId b = d.contract(c61);
+    const SymbolId c = d.contract(c63);
+    d.rm(0, 1, a, Activity::Entry, Side::Sell, 1'400, 1'870);
+    d.rm(1, 2, b, Activity::Entry, Side::Buy, 1'400, 1'065);
+    d.rm(2, 3, c, Activity::Entry, Side::Sell, 5'600, 500);
+    d.rm(10, 10, a, Activity::Entry, Side::Buy, 2'800, 1'870, Combination::ThreeLeg);
+    d.rm(10, 10, b, Activity::Entry, Side::Sell, 5'600, 1'065, Combination::ThreeLeg);
+    d.rm(10, 10, c, Activity::Entry, Side::Buy, 2'800, 500, Combination::ThreeLeg);
+    d.rm(10, 10, a, Activity::Cancel, Side::Buy, 2'800, 1'870, Combination::ThreeLeg);
+    d.rm(10, 10, b, Activity::Cancel, Side::Sell, 5'600, 1'065, Combination::ThreeLeg);
+    d.rm(10, 10, c, Activity::Cancel, Side::Buy, 2'800, 500, Combination::ThreeLeg);
+    const MatchingReport r = run(d);
+    INFO(first_example(r));
+    CHECK(all_matched(r));
+    CHECK(r.events_with_our_trades == 0);
+    CHECK(r.oracle.multi_leg_lot_decided == 1);
+    CHECK(r.oracle.multi_leg_rule_failures == 0);
 }
 
 TEST_CASE("Mode M F&O: no market price band", "[matching][fo]") {
@@ -181,9 +254,12 @@ TEST_CASE("Mode M F&O: the synthetic sample is reproduced trade for trade", "[ma
         CHECK(r.nse_trades == w.trades);
         CHECK(r.trades_matched_before_divergence == w.trades);
         CHECK(r.multi_leg_events == w.legs);
+        CHECK(r.multi_leg_orders == w.multi_leg_orders);
+        CHECK(r.multi_leg_orders_traded == w.multi_leg_traded);
         CHECK(r.spread_events == w.spread_records);
         CHECK(r.engine_rejections == 0);
         CHECK(r.invariant_failures == 0);
         CHECK(of_kind(r.nse_trades_by_kind, TradeKind::MultiLeg) > 20);
+        CHECK(w.multi_leg_partial > 0);
     }
 }

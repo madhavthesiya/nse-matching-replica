@@ -83,7 +83,7 @@ TEST_CASE("oracle F&O: an unfilled leg is counted apart from IOC self-trade case
     d.rm(0, 1, fut, Activity::Entry, Side::Sell, 550, 146'000);
     d.rm(1, 2, call, Activity::Entry, Side::Sell, 550, 3'100);
     // The future leg could fill, the call leg can't (its limit is below the ask), and
-    // NSE cancels both legs: all-or-none.
+    // NSE cancels both legs: the multi-leg rule (docs/rules/multi-leg-orders.md).
     d.rm(10, 10, fut, Activity::Entry, Side::Buy, 550, 146'000, Combination::TwoLeg);
     d.rm(10, 10, call, Activity::Entry, Side::Buy, 550, 3'000, Combination::TwoLeg);
     d.rm(11, 10, fut, Activity::Cancel, Side::Buy, 550, 146'000, Combination::TwoLeg);
@@ -98,6 +98,29 @@ TEST_CASE("oracle F&O: an unfilled leg is counted apart from IOC self-trade case
     CHECK(r.ioc_stopped_incoming_cancelled == 0);
     CHECK(r.ioc_stopped_resting_cancelled == 0);
     CHECK(r.resting_orders_at_end == 2);
+    CHECK(r.multi_leg_orders == 1);
+    CHECK(r.multi_leg_not_independent == 1);
+    CHECK(r.multi_leg_full + r.multi_leg_partial == 0);
+    CHECK(r.multi_leg_rule_failures == 0);
+}
+
+TEST_CASE("oracle F&O: multi-leg fills that break the rule are counted", "[oracle][fo]") {
+    // As if NSE had traded the future leg alone, though the call leg can't fill.
+    FoDay d;
+    const SymbolId fut = d.contract(kFut);
+    const SymbolId call = d.contract(kCall);
+    d.rm(0, 1, fut, Activity::Entry, Side::Sell, 550, 146'000);
+    d.rm(1, 2, call, Activity::Entry, Side::Sell, 550, 3'100);
+    d.rm(10, 10, fut, Activity::Entry, Side::Buy, 550, 146'000, Combination::TwoLeg);
+    d.rm(10, 10, call, Activity::Entry, Side::Buy, 550, 3'000, Combination::TwoLeg);
+    d.trade(10, fut, 10, 1, 550, 146'000);
+    d.rm(11, 10, call, Activity::Cancel, Side::Buy, 550, 3'000, Combination::TwoLeg);
+
+    const OracleReport r = run(d);
+    CHECK(r.s2_failures() == 0); // the trade itself is consistent with the books
+    CHECK(r.multi_leg_orders == 1);
+    CHECK(r.multi_leg_rule_failures == 1);
+    CHECK(r.multi_leg_full + r.multi_leg_partial == 0);
 }
 
 TEST_CASE("oracle F&O: spread orders stay out of the regular books", "[oracle][fo]") {
@@ -194,7 +217,12 @@ TEST_CASE("oracle F&O: a synthetic sample written in NSE's layout replays to the
         CHECK(r.ioc_remainders == w.iocs_cancelled);
         CHECK(r.ioc_remainders_cancelled == w.iocs_cancelled);
         CHECK(r.multi_leg_entries == w.legs);
-        CHECK(r.legs_stopped_crossing == 0); // our engine never stops a leg early
+        // The writer's engine follows the multi-leg rule, so the oracle finds it everywhere.
+        CHECK(r.multi_leg_orders == w.multi_leg_orders);
+        CHECK(r.multi_leg_rule_failures == 0);
+        CHECK(r.multi_leg_full + r.multi_leg_partial == w.multi_leg_traded);
+        CHECK(r.multi_leg_partial == w.multi_leg_partial);
+        CHECK(r.legs_stopped_crossing > 0);
         CHECK(r.spread_records == w.spread_records);
         CHECK(r.spread_fills == 0);
         // The sample exercises what it is meant to.

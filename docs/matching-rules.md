@@ -109,6 +109,25 @@ The rule was found in NSE's data: [rules/disclosed-quantity.md](rules/disclosed-
 `shown(id)` reports what a resting order shows now. Example: sells A (100, showing 10) and
 B (50, showing 5) at ₹100.00; a buy of 25 gets A 10, B 5, A 10, and the queue is then B, A.
 
+## 5b. Multi-leg orders (several books)
+
+One order over several books, each **leg** with its own side, limit price and quantity
+(`src/matching/multi_leg.hpp`). The order is `units` equal units: one unit is
+`qty / units` of every leg, so the legs keep their quantity ratio. The rule was found in NSE's
+F&O data: [rules/multi-leg-orders.md](rules/multi-leg-orders.md).
+
+1. **Every leg trades the same number of units**: the largest number that every leg's book can
+   fill completely at the leg's limit right now (at most `units`). The rest of every leg is
+   cancelled (`IocRemainder`). Nothing rests. With `units = 1` this is all-or-none.
+2. Each book is asked first, without changing anything: `fillable(order)` is what the order
+   would trade if added now, all of every level it crosses, iceberg or not (an iceberg's next
+   slice stays at the same price, so an incoming order keeps trading with it). It is 0 for an
+   order `add` would reject.
+3. Then each leg, in the order given, runs as `add_leg(order, share)`: validated like `add`,
+   then an IOC order that trades at most `share`, by sections 1 and 2, and cancels the rest.
+   Events per leg: accepted (or rejected), its trades, the cancel of what is left.
+4. Legs whose quantities don't divide into `units`, or two legs in one book, trade nothing.
+
 ## 6. Validation
 
 Checks run in this order; the **first** failure is reported:

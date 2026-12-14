@@ -1,6 +1,7 @@
 // Long differential runs: OrderBook vs ReferenceBook over many seeds.
 //
 //   diff_fuzz [--seeds N] [--first-seed S] [--commands C] [--invariants]
+//             [--books B --multi-leg-pct P]   (multi-leg orders across B >= 3 books)
 //
 // Exits 0 if every seed agrees, 1 on the first mismatch (and prints how to replay it).
 
@@ -43,9 +44,14 @@ int main(int argc, char** argv) {
             cfg.commands = parse_u64(argv[++i], "--commands");
         } else if (arg == "--invariants") {
             cfg.check_invariants = true;
+        } else if (arg == "--books" && has_value) {
+            cfg.books = static_cast<std::uint32_t>(parse_u64(argv[++i], "--books"));
+        } else if (arg == "--multi-leg-pct" && has_value) {
+            cfg.multi_leg_pct = static_cast<std::uint32_t>(parse_u64(argv[++i], "--multi-leg-pct"));
         } else {
             std::fprintf(stderr,
-                         "usage: %s [--seeds N] [--first-seed S] [--commands C] [--invariants]\n",
+                         "usage: %s [--seeds N] [--first-seed S] [--commands C] [--invariants]\n"
+                         "          [--books B --multi-leg-pct P]\n",
                          argv[0]);
             return 2;
         }
@@ -61,10 +67,18 @@ int main(int argc, char** argv) {
         total_trades += r.stats.trades;
         if (!r.ok) {
             std::printf("MISMATCH %s\n", r.message.c_str());
-            std::printf("replay: %s --first-seed %llu --seeds 1 --commands %llu --invariants\n",
+            std::printf("replay: %s --first-seed %llu --seeds 1 --commands %llu --invariants "
+                        "--books %u --multi-leg-pct %u\n",
                         argv[0], static_cast<unsigned long long>(s),
-                        static_cast<unsigned long long>(r.stats.commands));
+                        static_cast<unsigned long long>(r.stats.commands), cfg.books, cfg.multi_leg_pct);
             return 1;
+        }
+        if (r.stats.multi_leg_orders > 0) {
+            std::printf("seed %llu multi-leg: %llu orders, %llu all units, %llu some units\n",
+                        static_cast<unsigned long long>(s),
+                        static_cast<unsigned long long>(r.stats.multi_leg_orders),
+                        static_cast<unsigned long long>(r.stats.multi_leg_full),
+                        static_cast<unsigned long long>(r.stats.multi_leg_partial));
         }
         std::printf("seed %llu ok: %llu commands, %llu trades, %llu rejects, %llu cancels, "
                     "%llu modifies, max book %zu\n",

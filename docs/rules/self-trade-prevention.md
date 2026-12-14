@@ -117,8 +117,8 @@ The rule stays on for F&O, so it would apply as in CM, but this sample does not 
 
 **Multi-leg legs are kept out of the walk.** NSE stops 5,711 legs of 2-leg and 3-leg orders
 while their own book still crosses; Mode O counts them apart (`legs_stopped_crossing`). That is
-the multi-leg order's all-or-none behaviour (PR 5.4), not a self-trade. If Mode M walked
-a leg like a plain order, a resting order that NSE happened to cancel within 20 jiffies would be
-taken for a self-trade, and the leg's difference would be hidden. The test "Mode M F&O: a leg
-NSE stops is a multi-leg difference, not a self-trade" and the mutant "F&O M: self-trade walk on
-legs" cover it.
+the multi-leg rule ([multi-leg-orders.md](multi-leg-orders.md)), not a self-trade. If Mode M
+walked a leg like a plain order, a resting order that NSE happened to cancel within 20 jiffies
+would be taken for a self-trade, and with `--without multi-leg` the leg's difference would be
+hidden. The test "Mode M F&O: a leg that can't fill stops the whole multi-leg order" and the
+mutant "F&O M: self-trade walk on legs" cover it.

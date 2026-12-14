@@ -6,6 +6,8 @@
 #include <fstream>
 #include <numeric>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 
 namespace nse::data {
 
@@ -232,6 +234,31 @@ std::vector<Price> infer_tick_sizes(const Day& day) {
         ticks[s] = gcd[s] % 5 == 0 ? 5 : 1;
     }
     return ticks;
+}
+
+std::vector<Qty> infer_lot_sizes(const Day& day) {
+    std::vector<Qty> lots(day.instruments.size(), 1);
+    if (day.segment != Segment::Fo) {
+        return lots;
+    }
+    std::unordered_map<std::string, Qty> by_underlying;
+    const auto add = [&](SymbolId s, Qty q) {
+        if (s < day.contracts.size() && q > 0) {
+            Qty& g = by_underlying[day.contracts[s].symbol];
+            g = std::gcd(g, q);
+        }
+    };
+    for (const OrderEvent& o : day.orders) {
+        add(o.symbol, o.qty);
+    }
+    for (const TradeEvent& t : day.trades) {
+        add(t.symbol, t.qty);
+    }
+    for (std::size_t s = 0; s < lots.size() && s < day.contracts.size(); ++s) {
+        const Qty g = by_underlying[day.contracts[s].symbol];
+        lots[s] = g > 0 ? g : 1;
+    }
+    return lots;
 }
 
 DataFiles find_data_files(const std::filesystem::path& data_dir, Segment segment) {
