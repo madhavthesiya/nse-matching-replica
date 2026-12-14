@@ -1,15 +1,18 @@
 // The replication report and golden files (plan section 10.5) on small hand-built days.
 
 #include "day_builder.hpp"
+#include "fo_sample.hpp"
 #include "replay/fnv.hpp"
 #include "replay/engine_log.hpp"
 #include "replay/report.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 
@@ -109,6 +112,58 @@ TEST_CASE("report: the golden files hold one row per instrument, with FNV-1a has
           "AAA-EQ,1,1,1,0,1," + std::string(hex) + "\n");
     CHECK(read(dir / "auction.csv") == "instrument,price,volume,fills,fills_hash\n"); // no pre-open
     CHECK(read(dir / "book-0915.csv") == "instrument,resting_orders,book_hash\n");    // empty at 09:15
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("report: F&O gets its own object and golden files, the CM keys unchanged") {
+    // CM: one trade. F&O: a future, one trade, and order 1's rest still in the book at the end.
+    DayBuilder d;
+    d.rm(0, 1, Activity::Entry, Side::Sell, 10, 10'000);
+    d.rm(10, 2, Activity::Entry, Side::Buy, 4, 10'000);
+    d.rm_trade(11, 2, 1, 4, 10'000);
+    const Reports r = run_all(d);
+    FoDay f;
+    const SymbolId fut = f.contract(kFut);
+    f.rm(0, 1, fut, Activity::Entry, Side::Sell, 1'100, 146'000);
+    f.rm(10, 2, fut, Activity::Entry, Side::Buy, 550, 146'000);
+    f.trade(10, fut, 2, 1, 550, 146'000);
+    f.end();
+    const OracleReport fo_o = run_oracle(f.day, {});
+    const MatchingReport fo_m = run_matching(f.day, {});
+    const MatchingRules rules;
+    const FoReplicationRun fo{f.day, fo_o, fo_m, rules};
+
+    const std::string cm_only = replication_json({d.day, r.o, r.a, r.m, r.rules}, "");
+    const std::string both = replication_json({d.day, r.o, r.a, r.m, r.rules}, "", &fo);
+    INFO(both);
+    CHECK_FALSE(contains(cm_only, "\"fo\""));
+    // The CM part is the same text; "fo" closes the object.
+    CHECK(both.substr(0, cm_only.size() - 3) == cm_only.substr(0, cm_only.size() - 3));
+    CHECK(contains(both, "\"fo\": {"));
+    CHECK(contains(both, "\"status\": \"none: no pre-open in F&O\""));
+    CHECK(contains(both, "\"multi_leg_rule\": {"));
+    CHECK(contains(both, "\"rule_failures\": 0"));
+    CHECK(contains(both, "\"trades_matched_before_divergence\": 1"));
+
+    const auto dir = std::filesystem::temp_directory_path() / "nse-fo-golden-test";
+    std::filesystem::remove_all(dir);
+    write_fo_golden(fo, dir);
+    const auto hash = [](std::initializer_list<std::uint64_t> values) {
+        std::uint64_t h = kFnvOffset;
+        for (const std::uint64_t v : values) {
+            h = fnv_mix(h, v);
+        }
+        char hex[20];
+        std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+        return std::string(hex);
+    };
+    const std::string name = "HDFCBANK-FUTSTK-25Apr2024-0-FF";
+    CHECK(read(dir / "fo-mode-m.csv") ==
+          "instrument,nse_trades,matched,matched_before_divergence,differences,our_trades,our_trades_hash\n" + name +
+              ",1,1,1,0,1," + hash({2, 1, 146'000, 550}) + "\n");
+    // Order 1's rest: (side 1 = sell, price, id, quantity).
+    CHECK(read(dir / "fo-book-end.csv") ==
+          "instrument,resting_orders,book_hash\n" + name + ",1," + hash({1, 146'000, 1, 550}) + "\n");
     std::filesystem::remove_all(dir);
 }
 

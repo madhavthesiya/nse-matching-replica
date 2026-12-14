@@ -3,8 +3,10 @@
 # scripts/fetch_data.sh downloaded:
 #   results/oracle-mode-o.txt, auction-mode-a.txt, matching-mode-m.txt   (readable)
 #   results/fo-oracle-mode-o.txt, fo-matching-mode-m.txt                 (F&O sample)
-#   results/replication-<date>-<sha>.json                                (every difference classified)
-#   results/python-check.txt     (tools/python_check against NSE and this run's golden files)
+#   results/replication-<date>-<sha>.json                                (every difference classified,
+#                                                                          F&O in its "fo" object)
+#   results/python-check.txt, python-check-fo.txt  (tools/python_check against NSE and this run's
+#                                                   golden files, CM and F&O)
 # The machine info (with git_dirty) is taken before anything is written, and the files are
 # built in a temporary folder, so one result file cannot make the next look dirty.
 set -euo pipefail
@@ -45,8 +47,15 @@ done
   echo
   python3 -I tools/python_check/check.py --all --golden "$tmp/report/golden" || true
 } >"$tmp/python-check.txt"
+{
+  echo "# tools/python_check/check.py --segment fo: an independent Python replication of the F&O"
+  echo "# sample (every contract, multi-leg orders included), compared with NSE's trades, with the"
+  echo "# C++ golden files of the same run, and with NSE's books at the window's end. Engine commit: $sha"
+  echo
+  python3 -I tools/python_check/check.py --segment fo --golden "$tmp/report/golden" || true
+} >"$tmp/python-check-fo.txt"
 
 cp "$tmp"/*.txt results/
 cp "$tmp/report/replication.json" "results/replication-$date-$sha.json"
 grep -h '"git_dirty"' "$tmp/machine.json"
-echo "wrote results/{oracle-mode-o,auction-mode-a,matching-mode-m,fo-oracle-mode-o,fo-matching-mode-m,python-check}.txt and results/replication-$date-$sha.json"
+echo "wrote results/{oracle-mode-o,auction-mode-a,matching-mode-m,fo-oracle-mode-o,fo-matching-mode-m,python-check,python-check-fo}.txt and results/replication-$date-$sha.json"

@@ -5,16 +5,17 @@
 //   replicate --report DIR [--machine FILE] [--data-dir DIR]
 //
 // --segment picks the cash market (cm, the default) or the F&O sample (fo). F&O has no
-// pre-open, so no Mode A; its report comes in a later PR (Stage-5 plan, 5.5).
+// pre-open, so no Mode A.
 // DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
 // inferred rules, to show what it is worth: self-trade, market-protection or
 // market-protection-min (the minimum absolute band only); for F&O also multi-leg (every
 // leg sent as its own IOC order). --with fo-market-protection applies CM's market price
 // band to F&O too, to show the sample has no such F&O band.
 //
-// --report runs all three modes and writes DIR/replication.json (every difference
-// classified, plan section 10.5) and the golden files in DIR/golden/. FILE, if given,
-// is scripts/machine_info.sh output, embedded in the JSON.
+// --report runs all three modes on CM, and Modes O and M on the F&O sample, and writes
+// DIR/replication.json (every difference classified, plan section 10.5; F&O in its own
+// "fo" object) and the golden files in DIR/golden/. It needs both samples. FILE, if
+// given, is scripts/machine_info.sh output, embedded in the JSON.
 //
 // Mode O applies NSE's own trades to the order books and checks the result is
 // consistent (src/replay/oracle.hpp). Mode A computes the opening auction ourselves
@@ -283,10 +284,11 @@ void print_matching(const replay::MatchingReport& r, const replay::MatchingRules
                 r.oracle.s2_failures());
 }
 
-// Runs Modes O, A and M and writes the report and golden files. Exit status as for the
-// modes: 0 only when S2, S3, S4 and S6 pass.
+// Runs Modes O, A and M on CM, and Modes O and M on F&O, and writes the report and golden
+// files. Exit status as for the modes: 0 only when S2, S3, S4 and S6 pass (S2 and S6 on F&O,
+// and the multi-leg rule's check).
 int write_report(const Day& day, const std::vector<BhavRow>& bhav, const replay::MatchingRules& rules,
-                 const fs::path& dir, const fs::path& machine_file) {
+                 const fs::path& data_dir, const fs::path& dir, const fs::path& machine_file) {
     std::string machine;
     if (!machine_file.empty()) {
         std::ifstream in(machine_file);
@@ -305,21 +307,35 @@ int write_report(const Day& day, const std::vector<BhavRow>& bhav, const replay:
     const replay::MatchingReport m = replay::run_matching(day, bhav, rules);
     const replay::ReplicationRun run{day, o, a, m, rules};
 
+    const DataFiles fo_files = find_data_files(data_dir, Segment::Fo);
+    const Day fo_day = load_day(fo_files.orders, fo_files.trades, Segment::Fo);
+    const replay::OracleReport fo_o = replay::run_oracle(fo_day, {});
+    const replay::MatchingReport fo_m = replay::run_matching(fo_day, {}, rules);
+    const replay::FoReplicationRun fo{fo_day, fo_o, fo_m, rules};
+
     fs::create_directories(dir);
     std::ofstream json(dir / "replication.json");
-    json << replay::replication_json(run, machine);
+    json << replay::replication_json(run, machine, &fo);
     if (!json) {
         throw std::runtime_error("cannot write " + (dir / "replication.json").string());
     }
     replay::write_golden(run, dir / "golden");
+    replay::write_fo_golden(fo, dir / "golden");
 
     const std::size_t bugs = m.engine_rejections + m.invariant_failures + m.resync_bad_slices;
+    const std::size_t fo_bugs = fo_m.engine_rejections + fo_m.invariant_failures + fo_m.resync_bad_slices;
     std::printf("wrote %s and %s\n", (dir / "replication.json").c_str(), (dir / "golden").c_str());
-    std::printf("S2 %s  S3 %s  S4 %s  S6 %s (engine bugs %zu)  Mode M: %zu of %zu trades before divergence\n",
+    std::printf("CM:  S2 %s  S3 %s  S4 %s  S6 %s (engine bugs %zu)  Mode M: %zu of %zu trades before divergence\n",
                 o.s2_failures() == 0 ? "PASS" : "FAIL", a.s3_failures() == 0 ? "PASS" : "FAIL",
                 a.s4_failures() == 0 ? "PASS" : "FAIL", bugs == 0 ? "PASS" : "FAIL", bugs,
                 m.trades_matched_before_divergence, m.nse_trades);
-    const bool pass = o.s2_failures() == 0 && a.s3_failures() == 0 && a.s4_failures() == 0 && bugs == 0;
+    std::printf("F&O: S2 %s  S6 %s (engine bugs %zu)  multi-leg rule %s (%zu failures)  Mode M: %zu of %zu "
+                "trades before divergence\n",
+                fo_o.s2_failures() == 0 ? "PASS" : "FAIL", fo_bugs == 0 ? "PASS" : "FAIL", fo_bugs,
+                fo_o.multi_leg_rule_failures == 0 ? "PASS" : "FAIL", fo_o.multi_leg_rule_failures,
+                fo_m.trades_matched_before_divergence, fo_m.nse_trades);
+    const bool pass = o.s2_failures() == 0 && a.s3_failures() == 0 && a.s4_failures() == 0 && bugs == 0 &&
+                      fo_o.s2_failures() == 0 && fo_bugs == 0 && fo_o.multi_leg_rule_failures == 0;
     return pass ? 0 : 1;
 }
 
@@ -375,7 +391,7 @@ int main(int argc, char** argv) {
         return usage(argv[0]);
     }
     if (segment == Segment::Fo && mode != "O" && mode != "M") {
-        return usage(argv[0]); // F&O: no pre-open, so no Mode A; its report comes in PR 5.5
+        return usage(argv[0]); // F&O: no pre-open, so no Mode A; --report covers both segments
     }
     if (segment == Segment::Fo && rule_switch && mode != "M") {
         return usage(argv[0]);
@@ -391,7 +407,7 @@ int main(int argc, char** argv) {
             segment == Segment::Cm ? load_bhavcopy(files.bhavcopy) : std::vector<BhavRow>{};
         const auto t0 = std::chrono::steady_clock::now();
         if (!report_dir.empty()) {
-            return write_report(day, bhav, rules, report_dir, machine_file);
+            return write_report(day, bhav, rules, data_dir, report_dir, machine_file);
         }
         if (mode == "M") {
             const replay::MatchingReport report = replay::run_matching(day, bhav, rules);
