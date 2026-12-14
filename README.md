@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/madhavthesiya/nse-matching-replica/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/madhavthesiya/nse-matching-replica/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/madhavthesiya/nse-matching-replica/tags"><img alt="Tag" src="https://img.shields.io/github/v/tag/madhavthesiya/nse-matching-replica"></a>
+  <a href="https://github.com/madhavthesiya/nse-matching-replica/tags"><img alt="Tag: v1.1" src="https://img.shields.io/badge/tag-v1.1-blue"></a>
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-blue">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
 </p>
