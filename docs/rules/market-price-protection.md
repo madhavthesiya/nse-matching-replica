@@ -77,9 +77,13 @@ were never dropped; they were resting.
 
 | Rules on | Trades matched before first difference | With re-sync | Instruments never diverged | Events that differ |
 | --- | --- | --- | --- | --- |
-| all | **98.55%** | **99.89%** | **287 / 288** | **1** |
+| all | **98.55%** | **99.88%** | **287 / 288** | **1** |
 | no price protection (no band, no resting remainder) | 98.16% | 99.80% | 281 | 25 |
 | band, but no minimum absolute value | 98.48% | 99.88% | 286 | 2 (AXISBPSETF) |
+
+The "all" row is truncated from the counts in
+[matching-mode-m.txt](../../results/matching-mode-m.txt) (15,091 and 15,296 of 15,313); that
+file, like the two ablation rows, shows `replicate`'s own figures, rounded to two places.
 
 The one difference left is not a market order (see
 [self-trade-prevention.md](self-trade-prevention.md)).
