@@ -104,7 +104,7 @@ TEST_CASE("socket reader: every datagram from every socket, once, in each mode",
     const std::vector<int> fds{s0.fd.get(), s1.fd.get()};
     SocketReader reader(fds, mode.call, mode.wait, 8); // 8: the 50 datagrams take several batches
     for (int k = 0; k < 100; ++k) {
-        send_to(tx.fd.get(), k % 2 == 0 ? s0 : s1, datagram(k, 1 + static_cast<std::size_t>(k % kMaxDatagram)));
+        send_to(tx.fd.get(), k % 2 == 0 ? s0 : s1, datagram(k, 1 + static_cast<std::size_t>(k) % kMaxDatagram));
     }
     // Let loopback deliver all of them first, so the batch counts below are exact.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -121,7 +121,7 @@ TEST_CASE("socket reader: every datagram from every socket, once, in each mode",
         REQUIRE(!g.bytes.empty());
         const int k = static_cast<int>(g.bytes[0]);
         CHECK(k % 2 == static_cast<int>(g.socket)); // even k went to socket 0, odd to 1
-        CHECK(g.bytes == datagram(k, 1 + static_cast<std::size_t>(k % kMaxDatagram)));
+        CHECK(g.bytes == datagram(k, 1 + static_cast<std::size_t>(k) % kMaxDatagram));
         CHECK(g.received > 0);
         seen.push_back(k);
     }

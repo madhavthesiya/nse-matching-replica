@@ -28,7 +28,7 @@ using namespace nse::net;
 
 namespace {
 
-ReceiverConfig pipeline_config(const FeedFile& feed, int shift) {
+ReceiverConfig pipeline_config(const FeedFile& feed, std::uint32_t shift) {
     ReceiverConfig rc;
     rc.addresses = test::test_addresses(shift);
     rc.stream_of_token = test::stream_of_token();
