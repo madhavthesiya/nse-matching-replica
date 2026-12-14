@@ -1,0 +1,162 @@
+# bench_compare: engine-only replay of the 09:15:00-09:15:12 burst, 5 entries, 5 rounds
+# Build: one git worktree per revision; REV = release preset (-O2 -g), REV:PRESET = that
+# CMake preset of the revision (see its CMakePresets.json). Entries ending in @fo replay the
+# F&O sample (2,288 books, empty at 09:15), the others the cash market (607 books from the
+# auction): compare ns/event only within a segment.
+
+## Machine
+{
+  "timestamp_utc": "2026-12-14T06:52:01Z",
+  "cpu_model": "Intel(R) Core(TM) Ultra 5 125H",
+  "logical_cpus": 18,
+  "mem_total_kb": 7835320,
+  "tsc_flags": "constant_tsc nonstop_tsc",
+  "os": "Ubuntu 24.04.4 LTS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "gcc": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "cmake": "cmake version 3.28.3"
+}
+
+## Conditions
+- pinned with taskset -c 2 (a WSL2 virtual CPU; Hyper-V may still move it between P and E cores)
+- load average before: 0.00 0.03 0.01; after: 0.49 0.15 0.06
+- throughput: each round runs every entry once (20 passes) in a rotated order;
+  ns/event = median, over the rounds, of the median pass in each round
+- latency: 5 runs x 20 passes per entry, after the rounds; warm = every pass but the first
+- allocs c/w: heap allocations in the first pass / the worst later pass (older revisions:
+  one number, the worst pass)
+
+## Summary
+entry                          ns/event       round range  allocs c/w     p50     p99   p99.9  cold p99  subject
+b353f6455db6                      109.3    106.7 .. 112.2      3444/0     111     411     791       652  Merge pull request #16 from madhavthesiya/stage4-r
+36a0f7653c6e                      112.6    110.0 .. 116.3      3444/0     108     403     806       504  Stage 5.5: F&O in the report, goldens, Python chec
+36a0f7653c6e:release              112.6    110.6 .. 115.7      3444/0     110     410     810       634  Stage 5.5: F&O in the report, goldens, Python chec
+36a0f7653c6e@fo                    67.9      65.2 .. 71.3     45936/0      78     250     421       666  Stage 5.5: F&O in the report, goldens, Python chec
+36a0f7653c6e:release@fo            67.9      65.8 .. 69.6     45936/0      78     250     416       650  Stage 5.5: F&O in the report, goldens, Python chec
+
+## b353f6455db6: Merge pull request #16 from madhavthesiya/stage4-results
+round medians (ns/event): 106.7 109.3 112.2 110.8 109.3 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 2.994 GHz; a start/stop pair costs 42 ticks (14 ns) at best, 46 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     120     256     652    6670     171   121013
+  entry, no trade       55658     124     310     972   13169     216   121013
+  entry that traded      6740     128     401    1229    5387     213    12715
+  modify                61059     124     213     406     919     142    14462
+  cancel                13884      88     171     379     737     106     1104
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     111     216     411     791     134  1121441
+  entry, no trade     5510142     115     243     417     625     141   926757
+  entry that traded    667260     109     315     898    3591     171   255575
+  modify              6044841     115     200     363     614     132  1121441
+  cancel              1374516      83     155     318     507      99   296926
+
+## 36a0f7653c6e: Stage 5.5: F&O in the report, goldens, Python check and bench
+round medians (ns/event): 110.2 110.0 112.6 115.5 116.3 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.017 GHz; a start/stop pair costs 38 ticks (13 ns) at best, 42 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     110     222     504    6025     161   219561
+  entry, no trade       55658     112     260     785   15105     204   172729
+  entry that traded      6740     112     328     912    3521     174     6534
+  modify                61059     112     196     366     816     133   219561
+  cancel                13884      83     156     339     578     100    12912
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     108     209     403     806     131   877689
+  entry, no trade     5510142     112     236     413     647     138   877689
+  entry that traded    667260     110     313     880    3521     170   265865
+  modify              6044841     112     193     350     604     128   825550
+  cancel              1374516      82     148     310     509      97   137762
+
+## 36a0f7653c6e:release: Stage 5.5: F&O in the report, goldens, Python check and bench
+round medians (ns/event): 111.5 115.7 110.6 113.3 112.6 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.003 GHz; a start/stop pair costs 42 ticks (14 ns) at best, 46 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 2456 events with no
+engine call are left out, and 831 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           137341     114     266     634    7502     180   173328
+  entry, no trade       55658     122     325     906   15516     237   173328
+  entry that traded      6740     130     394    1108    4220     205    12001
+  modify                61059     114     215     442    1023     142   127872
+  cancel                13884      82     173     415     820     108    24049
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         13596759     110     215     410     810     134   755636
+  entry, no trade     5510142     114     239     415     639     140   290281
+  entry that traded    667260     110     317     895    3708     173   176761
+  modify              6044841     114     197     362     628     131   755636
+  cancel              1374516      84     156     319     522     100   172789
+
+## 36a0f7653c6e@fo: Stage 5.5: F&O in the report, goldens, Python check and bench
+round medians (ns/event): 65.2 66.0 71.3 71.1 67.9 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 3.001 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 18784 events with no
+engine call are left out, and 0 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           280983      81     158     666    2815     115   106329
+  entry, no trade       96027      84     205    1791    3881     154    70754
+  entry that traded      1193     105     181     362     581     120      678
+  modify               141407      80     149     317     538      96   106329
+  cancel                42356      80     136     320     474      93    30007
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         27817317      78     137     250     421      89   796971
+  entry, no trade     9506673      76     132     258     426      87   467781
+  entry that traded    118107      96     166     341     565     112   163193
+  modify             13999293      78     142     250     421      91   796971
+  cancel              4193244      78     132     232     394      88   704295
+
+## 36a0f7653c6e:release@fo: Stage 5.5: F&O in the report, goldens, Python check and bench
+round medians (ns/event): 67.9 65.8 68.1 67.7 69.6 
+
+check: PASS (instruments with a different trade hash: 0, rejections: 0)
+timer: TSC 2.999 GHz; a start/stop pair costs 40 ticks (13 ns) at best, 44 median
+
+latency per event, ns (TSC; each value includes the timer's own cost; 18784 events with no
+engine call are left out, and 0 re-sync calls are applied untimed between events)
+
+  cold: the very first pass
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events           280983      86     165     650    2560     117    92504
+  entry, no trade       96027      89     197    1685    3584     152    92504
+  entry that traded      1193     109     184     384     602     133    12132
+  modify               141407      85     157     269     469     100    66714
+  cancel                42356      84     141     229     362      93     9339
+
+  warm: every later pass, merged
+  event type           events     p50     p90     p99   p99.9    mean      max
+  all events         27817317      78     138     250     416      90   858255
+  entry, no trade     9506673      77     133     256     410      87   332556
+  entry that traded    118107      96     170     346     576     119   858255
+  modify             13999293      79     142     250     421      92   385633
+  cancel              4193244      78     132     234     400      89   515768
