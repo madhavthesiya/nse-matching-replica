@@ -152,6 +152,7 @@ public:
         case Op::Modify: books_[c.symbol]->modify(c.id, c.price, c.qty, c.disclosed); break;
         case Op::Cancel: books_[c.symbol]->cancel(c.id); break;
         case Op::RemoveResting: books_[c.symbol]->remove_resting(c.id); break;
+        case Op::AddLeg: books_[c.symbol]->add_leg(c.order, c.qty); break;
         case Op::EndEvent: break;
         }
     }
@@ -179,7 +180,8 @@ public:
             return;
         }
         switch (c.op) {
-        case Op::Add: book->prefetch(c.order.id); break;
+        case Op::Add:
+        case Op::AddLeg: book->prefetch(c.order.id); break;
         case Op::Modify:
         case Op::Cancel:
         case Op::RemoveResting:

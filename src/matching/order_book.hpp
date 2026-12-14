@@ -43,6 +43,9 @@ public:
     BasicOrderBook& operator=(const BasicOrderBook&) = delete;
 
     void add(const NewOrder& order);
+    // One leg of a multi-leg order (matching/multi_leg.hpp): like an IOC order, but it
+    // trades at most `max_fill` and the rest is cancelled (IocRemainder). Never rests.
+    void add_leg(const NewOrder& order, Qty max_fill);
     void cancel(OrderId id);
     // NSE's modify carries the order's whole new state, disclosed quantity included.
     void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
@@ -61,6 +64,11 @@ public:
     // What a resting order shows now (its whole quantity unless it is an iceberg); 0 if
     // it isn't resting.
     Qty shown(OrderId id) const;
+    // How much of `order` would trade if it were added now: everything resting at
+    // prices it crosses (an iceberg gives all of itself to an order that keeps
+    // trading at its price), at most order.qty. 0 if add() would reject it.
+    // Changes nothing.
+    Qty fillable(const NewOrder& order) const;
 
     // Bids from best to worst, then asks from best to worst; queue order within a price.
     std::vector<RestingOrder> snapshot() const;
@@ -138,6 +146,8 @@ private:
         Qty slice = 0;
     };
 
+    // Why add() would reject this order, if it would.
+    std::optional<RejectReason> refusal(const NewOrder& o) const;
     void match(Incoming& in);
     void rest(OrderId id, Side side, Price price, Qty qty, Qty disclosed, Qty shown);
     void link_back(Order& order) noexcept;

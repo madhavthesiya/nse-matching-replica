@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mutation check: plant one deliberate bug at a time in the order book
-# (order_book_impl.hpp, price_levels.hpp) or the NSE replay rules (oracle.cpp,
+# (order_book_impl.hpp, price_levels.hpp, multi_leg.hpp) or the NSE replay rules (oracle.cpp,
 # oracle.hpp, matching_replay.cpp), and confirm the test suite fails for each. Restores the
 # originals at the end. Needs a configured release preset.
 #
@@ -13,10 +13,11 @@ set -u
 cd "$(dirname "$0")/.."   # repo root
 IMPL=src/matching/order_book_impl.hpp
 LEVELS=src/matching/price_levels.hpp
+MULTI=src/matching/multi_leg.hpp
 ORACLE=src/replay/oracle.cpp
 ORACLE_H=src/replay/oracle.hpp
 MODE_M=src/replay/matching_replay.cpp
-FILES="$IMPL $LEVELS $ORACLE $ORACLE_H $MODE_M"
+FILES="$IMPL $LEVELS $MULTI $ORACLE $ORACLE_H $MODE_M"
 LIMIT=${LIMIT:-60}
 
 if ! cmake --build --preset release --target unit_tests >/dev/null 2>&1; then
@@ -127,6 +128,16 @@ run_mutant "F&O M: spread legs sent to the engine" "$MODE_M" "if (spread_.contai
 run_mutant "F&O M: self-trade walk on legs"      "$MODE_M" "if (!rules_.self_trade_prevention || current_leg_) {" "if (!rules_.self_trade_prevention) {"
 run_mutant "F&O M: stopped leg left unclassified" "$MODE_M" "c = MismatchClass::MultiLeg;" "c = MismatchClass::Other;"
 run_mutant "F&O M: CM band applied to F&O"       "$MODE_M" "const bool band = rules_.market_protection_pct > 0 && (!fo_ || rules_.market_protection_fo);" "const bool band = rules_.market_protection_pct > 0;"
+# Multi-leg orders (docs/rules/multi-leg-orders.md): engine, oracle check, Mode M adapter
+run_mutant "add_leg trades past its share"       "$IMPL" "const Qty to_fill = std::clamp<Qty>(max_fill, 0, o.qty);" "const Qty to_fill = std::clamp<Qty>(o.qty, 0, std::max<Qty>(max_fill, o.qty));"
+run_mutant "fillable sees the best level only"   "$IMPL" "for (std::size_t i = 0; i < book.size() && total < o.qty; ++i) {" "for (std::size_t i = 0; i < 1 && i < book.size() && total < o.qty; ++i) {"
+run_mutant "multi-leg legs fill on their own"    "$MULTI" "leg.book->add_leg(o, done * unit);" "leg.book->add_leg(o, o.qty + 0 * done * unit);"
+run_mutant "multi-leg is all-or-none"            "$MULTI" "can = std::min(can, leg.book->fillable(o) / (o.qty / units));" "can = leg.book->fillable(o) < o.qty ? 0 : can;"
+run_mutant "multi-leg ignores the leg ratio"     "$MULTI" "can = std::min(can, leg.book->fillable(o) / (o.qty / units));" "can = std::min(can, leg.book->fillable(o) / (legs[0].order.qty / units));"
+run_mutant "two legs in one book allowed"        "$MULTI" "if (legs[j].book == leg.book) {" "if (false) {"
+run_mutant "oracle: multi-leg units in shares"   "$ORACLE" "const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;" "const Qty units = g;"
+run_mutant "F&O M: multi-leg units in shares"    "$MODE_M" "const Qty units = lot > 0 && g % lot == 0 ? g / lot : 0;" "const Qty units = g;"
+run_mutant "F&O M: legs sent as lone IOCs"       "$MODE_M" "} else if (current_leg_ && rules_.multi_leg) {" "} else if (false) {"
 
 restore
 ok=1

@@ -6,10 +6,11 @@
 // bhavcopy). FoSampleWriter + build_fo_sample: a synthetic F&O sample, the CI stand-in
 // for NSE's file (real data never enters CI). Our engine matches random order flow on
 // three contracts; every order, modify, cancel and trade is written in NSE's 112/124-byte
-// F&O layout, with 2-leg and spread orders mixed in.
+// F&O layout, with 2-leg, 3-leg and spread orders mixed in.
 
 #include "day_builder.hpp"
 #include "matching/event_recorder.hpp"
+#include "matching/multi_leg.hpp"
 #include "matching/order_book.hpp"
 #include "nse/day.hpp"
 #include "nse/parse.hpp"
@@ -20,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -130,25 +132,42 @@ public:
         }
     }
 
-    // A 2-leg order: both legs are IOC orders with one order number, one per contract
-    // (each with its own side). NSE logs both entries, then each leg's trades and cancels.
-    void two_leg(OrderId id, SymbolId a, SymbolId b, NewOrder leg_a, NewOrder leg_b) {
-        leg_a.id = leg_b.id = id;
-        leg_a.type = leg_b.type = OrderType::Ioc;
-        order(a, id, data::Activity::Entry, leg_a.side, leg_a.qty, leg_a.price, true, data::Combination::TwoLeg);
+    // A 2-leg or 3-leg order: IOC legs with one order number, one per contract (each with
+    // its own side), executed by the multi-leg rule (docs/rules/multi-leg-orders.md) in
+    // units of gcd(quantities): the sample's lot is 1 share. NSE logs every leg's entry,
+    // then each leg's trades and cancel.
+    void multi_leg(OrderId id, const std::vector<std::pair<SymbolId, NewOrder>>& orders) {
+        const data::Combination combination =
+            orders.size() == 2 ? data::Combination::TwoLeg : data::Combination::ThreeLeg;
+        std::vector<Leg<OrderBook>> order_legs;
+        Qty units = 0;
+        for (auto [s, o] : orders) {
+            o.id = id;
+            o.type = OrderType::Ioc;
+            order(s, id, data::Activity::Entry, o.side, o.qty, o.price, true, combination);
+            order_legs.push_back({&book(s), o});
+            units = std::gcd(units, o.qty);
+        }
         recorder_.events.clear();
-        book(a).add(leg_a);
-        const std::vector<Event> events_a = recorder_.events;
-        order(b, id, data::Activity::Entry, leg_b.side, leg_b.qty, leg_b.price, true, data::Combination::TwoLeg);
-        recorder_.events.clear();
-        book(b).add(leg_b);
-        const std::vector<Event> events_b = recorder_.events;
-        legs += 2;
-
-        recorder_.events = events_a;
-        write_events(a, leg_a.side, data::Combination::TwoLeg);
-        recorder_.events = events_b;
-        write_events(b, leg_b.side, data::Combination::TwoLeg);
+        const Qty done = execute_multi_leg<OrderBook>(order_legs, units);
+        const std::vector<Event> all = recorder_.events;
+        // Each leg's events start with its "accepted".
+        std::size_t leg = 0;
+        std::vector<std::vector<Event>> by_leg(order_legs.size());
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (i > 0 && all[i].kind == Event::Kind::Accepted) {
+                ++leg;
+            }
+            by_leg[leg].push_back(all[i]);
+        }
+        for (std::size_t i = 0; i < order_legs.size(); ++i) {
+            recorder_.events = by_leg[i];
+            write_events(orders[i].first, order_legs[i].order.side, combination);
+        }
+        legs += order_legs.size();
+        ++multi_leg_orders;
+        multi_leg_traded += done > 0;
+        multi_leg_partial += done > 0 && done < units;
     }
 
     // A spread order: two records, near and far, priced as a difference. Never matched.
@@ -179,6 +198,9 @@ public:
     std::size_t trades = 0;
     std::size_t iocs_cancelled = 0;
     std::size_t legs = 0;
+    std::size_t multi_leg_orders = 0;
+    std::size_t multi_leg_traded = 0;  // at least one unit
+    std::size_t multi_leg_partial = 0; // some units, not all
     std::size_t spread_records = 0;
     std::size_t order_records() const { return order_lines_.size(); }
 
@@ -235,8 +257,8 @@ private:
 };
 
 // Drives `w` (built on kFut, kFarFut, kCall) with 4,000 jiffies of random order flow:
-// plain orders, modifies and cancels on each contract, ~3% 2-leg orders across two
-// contracts, ~1% spread orders.
+// plain orders, modifies and cancels on each contract, ~4% 2-leg and 3-leg orders, ~1%
+// spread orders.
 inline void build_fo_sample(FoSampleWriter& w, std::uint64_t seed) {
     std::vector<testkit::OrderGenerator> gens;
     for (std::uint64_t s = 0; s < w.contracts(); ++s) {
@@ -254,21 +276,28 @@ inline void build_fo_sample(FoSampleWriter& w, std::uint64_t seed) {
     OrderId next_spread = 60'000'000;
     for (int i = 0; i < 4'000; ++i) {
         w.next_jiffy();
-        if (pick.percent(3)) {
-            // A 2-leg order across two contracts, priced around each book's best ask
-            // or bid, so some legs trade and some are cancelled.
+        if (pick.percent(4)) {
+            // A 2-leg order across two contracts or a 3-leg order across all three, priced
+            // around each book's best ask or bid, so some orders trade every unit, some
+            // part, some nothing. Quantities equal, or one leg twice the others (1:2:1).
             const auto a = static_cast<SymbolId>(pick.below(3));
-            const auto b = static_cast<SymbolId>((a + 1 + pick.below(2)) % 3);
-            const auto leg = [&](SymbolId s) {
+            std::vector<SymbolId> on{a, static_cast<SymbolId>((a + 1 + pick.below(2)) % 3)};
+            if (pick.percent(40)) {
+                on = {0, 1, 2};
+            }
+            const std::size_t doubled = pick.percent(30) ? pick.below(on.size()) : on.size();
+            const Qty base = pick.between(1, 20);
+            std::vector<std::pair<SymbolId, NewOrder>> legs;
+            for (std::size_t k = 0; k < on.size(); ++k) {
                 NewOrder o;
                 o.side = pick.percent(50) ? Side::Buy : Side::Sell;
-                const auto best = o.side == Side::Buy ? w.book(s).best_ask() : w.book(s).best_bid();
+                const auto best = o.side == Side::Buy ? w.book(on[k]).best_ask() : w.book(on[k]).best_bid();
                 const Price ref = best ? *best : 100'000;
-                o.price = std::max<Price>(5, ref + (o.side == Side::Buy ? 1 : -1) * pick.between(-2, 2) * 5);
-                o.qty = pick.between(1, 40);
-                return o;
-            };
-            w.two_leg(next_multi++, a, b, leg(a), leg(b));
+                o.price = std::max<Price>(5, ref + (o.side == Side::Buy ? 1 : -1) * pick.between(-1, 3) * 5);
+                o.qty = base * (k == doubled ? 2 : 1);
+                legs.emplace_back(on[k], o);
+            }
+            w.multi_leg(next_multi++, legs);
             continue;
         }
         if (pick.percent(1)) {

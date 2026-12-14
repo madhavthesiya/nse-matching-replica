@@ -59,10 +59,11 @@ Counting them as "before" had first suggested "total".
 | SBIN-OPTSTK-25Apr2024-80000-CE, 2400000000024812 | 3,000 filled (of 7,500) at 09:15:06.908 | to 7,500 at 09:15:07.441 | 7,500 by 09:15:09.952 | 4,500 |
 
 **Mode M** (our engine deciding every trade; [results/fo-matching-mode-m.txt](../../results/fo-matching-mode-m.txt))
-has 0 differences in the "modify" class. For the future, no re-sync touched its book between the
-modify and the later fill, so the engine's own state, built with "remaining", produced NSE's
-fill of 1,500. The option's book was re-synced at 09:15:08.464 (multi-leg legs), so Mode M's
-match there is not independent evidence. That order rests on the count above.
+has 0 differences in the "modify" class. Since the multi-leg rule
+([multi-leg-orders.md](multi-leg-orders.md), 2026-12-14) Mode M has no difference at all on
+F&O, so no book is ever re-synced: the engine's own state, built with "remaining", produced
+NSE's later fills for both orders. (Before that rule, the option's book was re-synced at
+09:15:08.464 for a multi-leg leg, and only the future's match was independent evidence.)
 
 **Decision:** remaining, as in CM. F&O modify records go to the engine unchanged.
-**Confidence:** consistent, but small: 2 orders of 2, one confirmed by Mode M on its own state.
+**Confidence:** consistent, but small: 2 orders of 2, both confirmed by Mode M on its own state.

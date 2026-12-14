@@ -15,9 +15,11 @@
 // contract), because every leg of a multi-leg order carries the order's number; the
 // disclosed-quantity field is ignored (docs/rules/disclosed-quantity.md); spread orders
 // stay out of the books, as in Mode O; market orders get no price band
-// (docs/rules/market-price-protection.md). Each leg of a 2-leg or 3-leg order is submitted
-// as its own IOC order; what NSE does across the legs (PR 5.4) shows up as the MultiLeg
-// difference class.
+// (docs/rules/market-price-protection.md). A 2-leg or 3-leg order follows the multi-leg
+// rule (docs/rules/multi-leg-orders.md): at its first leg the engine works out, for all
+// legs at once, how many units the order trades (multi_leg_units), and each leg then
+// trades its share at its own record (add_leg), because NSE logs, and Mode M compares,
+// one record per leg. No other event comes between an order's legs.
 
 #include "nse/day.hpp"
 #include "matching/api.hpp"
@@ -36,7 +38,8 @@ enum class MismatchClass : std::uint8_t {
     SelfTrade,        // NSE prevented a self-trade (the oracle saw it): known exception
     SelfTradeIncoming, // NSE stopped an IOC at orders that stay in the book: self-trade
                        // prevention cancelling the incoming order (inferred, no client IDs)
-    MultiLeg,         // F&O: the event is a leg of a 2-leg or 3-leg order
+    MultiLeg,         // F&O: the event is a leg of a 2-leg or 3-leg order (sent by the
+                      // multi-leg rule, or as a lone IOC with --without multi-leg)
     StopLoss,         // the event is a stop-loss entry, trigger or modify
     DisclosedQty,     // an order involved shows less than its full quantity (iceberg)
     MarketOrder,      // the event is a market order
@@ -109,7 +112,9 @@ struct MatchingReport {
     std::size_t market_orders_protected = 0; // market orders sent with a price-protection limit
     std::size_t market_remainders_rested = 0; // market day remainders left resting (no counter orders)
     std::size_t resync_bad_slices = 0;  // oracle slices the engine refused on re-sync (should be 0)
-    std::size_t multi_leg_events = 0;   // F&O: leg entry records, each submitted as an IOC order
+    std::size_t multi_leg_events = 0;   // F&O: leg entry records
+    std::size_t multi_leg_orders = 0;   // F&O: 2-leg and 3-leg orders sent by the multi-leg rule
+    std::size_t multi_leg_orders_traded = 0; // ...that traded at least one unit
     std::size_t spread_events = 0;      // F&O: spread-order records, kept out of the books
 
     // Engine-bug signals (S6): each must be 0.
@@ -138,6 +143,9 @@ struct MatchingRules {
     // past the last price, and no F&O market order was stopped early, so the sample shows
     // no F&O band (docs/rules/market-price-protection.md).
     bool market_protection_fo = false;
+    // F&O: send 2-leg and 3-leg orders by the multi-leg rule (docs/rules/multi-leg-orders.md).
+    // Off: every leg is its own IOC order, as if the legs had nothing to do with each other.
+    bool multi_leg = true;
 };
 
 // One call Mode M made into an engine book, in order: replaying the log on fresh books
@@ -151,6 +159,7 @@ struct EngineCommand {
         Modify,        // id, price, qty, disclosed
         Cancel,        // id
         RemoveResting, // id (self-trade prevention)
+        AddLeg,        // order, qty = its share (a multi-leg order's leg: add_leg)
         EndEvent,      // one NSE order event is done
     };
     Op op = Op::EndEvent;

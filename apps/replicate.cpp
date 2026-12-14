@@ -8,8 +8,9 @@
 // pre-open, so no Mode A; its report comes in a later PR (Stage-5 plan, 5.5).
 // DIR defaults to $NSE_DATA_DIR, else ~/data/nse. --without turns off one of Mode M's
 // inferred rules, to show what it is worth: self-trade, market-protection or
-// market-protection-min (the minimum absolute band only). --with fo-market-protection
-// applies CM's market price band to F&O too, to show the sample has no such F&O band.
+// market-protection-min (the minimum absolute band only); for F&O also multi-leg (every
+// leg sent as its own IOC order). --with fo-market-protection applies CM's market price
+// band to F&O too, to show the sample has no such F&O band.
 //
 // --report runs all three modes and writes DIR/replication.json (every difference
 // classified, plan section 10.5) and the golden files in DIR/golden/. FILE, if given,
@@ -47,7 +48,7 @@ int usage(const char* argv0) {
                  "       %s --segment fo --mode O|M [--data-dir DIR] [--without RULE]...\n"
                  "       %s --report DIR [--machine FILE] [--data-dir DIR]\n"
                  "  RULE (Mode M): self-trade, market-protection, market-protection-min\n"
-                 "  F&O Mode M also takes --with fo-market-protection\n",
+                 "  F&O Mode M also takes --without multi-leg and --with fo-market-protection\n",
                  argv0, argv0, argv0);
     return 2;
 }
@@ -74,6 +75,14 @@ void print_report(const replay::OracleReport& r, Segment segment, double ms) {
         std::printf("\n== F&O orders\n");
         line("multi-leg entry records (2-leg and 3-leg legs)", r.multi_leg_entries);
         line("  leg stopped while its book still crossed", r.legs_stopped_crossing);
+        line("multi-leg orders (rules/multi-leg-orders.md)", r.multi_leg_orders);
+        line("  traded nothing", r.multi_leg_orders - r.multi_leg_full - r.multi_leg_partial -
+                                     r.multi_leg_rule_failures);
+        line("  traded every unit", r.multi_leg_full);
+        line("  traded some units, not all (not all-or-none)", r.multi_leg_partial);
+        line("  a leg could trade alone, the order didn't", r.multi_leg_not_independent);
+        line("  whole lots decide the fills", r.multi_leg_lot_decided);
+        line("  fills differ from the multi-leg rule", r.multi_leg_rule_failures);
         line("spread-order records (kept out of the books)", r.spread_records);
         line("  trades with a spread leg", r.spread_fills);
     } else {
@@ -220,6 +229,10 @@ void print_matching(const replay::MatchingReport& r, const replay::MatchingRules
     } else {
         std::printf("off\n");
     }
+    if (fo) {
+        std::printf("rules: multi-leg orders %s\n",
+                    rules.multi_leg ? "by the multi-leg rule" : "off (every leg its own IOC order)");
+    }
 
     std::printf("\n== Trades\n");
     line("NSE trades in the window", r.nse_trades);
@@ -237,7 +250,9 @@ void print_matching(const replay::MatchingReport& r, const replay::MatchingRules
                     r.trades_matched_by_kind[k]);
     }
     if (fo) {
-        line("multi-leg leg entries (each sent as an IOC order)", r.multi_leg_events);
+        line("multi-leg leg entries", r.multi_leg_events);
+        line("multi-leg orders sent by the multi-leg rule", r.multi_leg_orders);
+        line("  traded at least one unit", r.multi_leg_orders_traded);
         line("spread-order records (kept out of the books)", r.spread_events);
     }
 
@@ -343,6 +358,8 @@ int main(int argc, char** argv) {
                 rules.market_protection_pct = 0;
             } else if (rule == "market-protection-min") {
                 rules.market_protection_min = 0;
+            } else if (rule == "multi-leg") {
+                rules.multi_leg = false;
             } else {
                 return usage(argv[0]);
             }
@@ -363,7 +380,7 @@ int main(int argc, char** argv) {
     if (segment == Segment::Fo && rule_switch && mode != "M") {
         return usage(argv[0]);
     }
-    if (rules.market_protection_fo && segment != Segment::Fo) {
+    if ((rules.market_protection_fo || !rules.multi_leg) && segment != Segment::Fo) {
         return usage(argv[0]);
     }
 

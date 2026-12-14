@@ -108,26 +108,63 @@ Qty ReferenceBook::shown(OrderId id) const {
     return idx ? orders_[*idx].shown : 0;
 }
 
-void ReferenceBook::add(const NewOrder& o) {
+std::optional<RejectReason> ReferenceBook::refusal(const NewOrder& o) const {
     const bool is_market = o.type == OrderType::Market;
     if (o.qty <= 0) {
-        listener_.on_rejected(o.id, RejectReason::NonPositiveQty);
-        return;
+        return RejectReason::NonPositiveQty;
     }
     if (!is_market && o.price <= 0) {
-        listener_.on_rejected(o.id, RejectReason::NonPositivePrice);
-        return;
+        return RejectReason::NonPositivePrice;
     }
     if (!is_market && o.price % tick_ != 0) {
-        listener_.on_rejected(o.id, RejectReason::OffTick);
-        return;
+        return RejectReason::OffTick;
     }
     if (o.disclosed < 0) {
-        listener_.on_rejected(o.id, RejectReason::NegativeDisclosedQty);
-        return;
+        return RejectReason::NegativeDisclosedQty;
     }
     if (contains(o.id)) {
-        listener_.on_rejected(o.id, RejectReason::DuplicateId);
+        return RejectReason::DuplicateId;
+    }
+    return std::nullopt;
+}
+
+// Adds up every resting order on the other side that the order's price reaches.
+Qty ReferenceBook::fillable(const NewOrder& o) const {
+    if (refusal(o)) {
+        return 0;
+    }
+    const bool is_market = o.type == OrderType::Market;
+    Qty total = 0;
+    for (const Entry& e : orders_) {
+        if (e.side == o.side) {
+            continue;
+        }
+        if (is_market || (o.side == Side::Buy ? o.price >= e.price : o.price <= e.price)) {
+            total += e.qty;
+        }
+    }
+    return std::min(total, o.qty);
+}
+
+void ReferenceBook::add_leg(const NewOrder& o, Qty max_fill) {
+    if (const auto why = refusal(o)) {
+        listener_.on_rejected(o.id, *why);
+        return;
+    }
+    listener_.on_accepted(o.id);
+    const Qty to_fill = std::max<Qty>(0, std::min(max_fill, o.qty));
+    Qty no_slice = 0;
+    const Qty unfilled = match(o.id, o.side, o.type == OrderType::Market, o.price, to_fill, 0, no_slice);
+    const Qty left = (o.qty - to_fill) + unfilled;
+    if (left > 0) {
+        listener_.on_cancelled(o.id, left, CancelReason::IocRemainder);
+    }
+}
+
+void ReferenceBook::add(const NewOrder& o) {
+    const bool is_market = o.type == OrderType::Market;
+    if (const auto why = refusal(o)) {
+        listener_.on_rejected(o.id, *why);
         return;
     }
 

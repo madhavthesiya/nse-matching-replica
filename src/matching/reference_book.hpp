@@ -20,6 +20,7 @@ public:
     explicit ReferenceBook(Listener& listener, Price tick_size = 5);
 
     void add(const NewOrder& order);
+    void add_leg(const NewOrder& order, Qty max_fill); // see OrderBook::add_leg
     void cancel(OrderId id);
     void modify(OrderId id, Price new_price, Qty new_qty, Qty new_disclosed = 0);
 
@@ -28,6 +29,7 @@ public:
     bool contains(OrderId id) const;
     std::size_t order_count() const { return orders_.size(); }
     Qty shown(OrderId id) const; // 0 if not resting
+    Qty fillable(const NewOrder& order) const; // see OrderBook::fillable
 
     // Bids from best to worst, then asks from best to worst; queue order within a price.
     std::vector<RestingOrder> snapshot() const;
@@ -44,6 +46,7 @@ private:
     };
 
     std::optional<std::size_t> find(OrderId id) const;
+    std::optional<RejectReason> refusal(const NewOrder& o) const; // why add() would reject it
     std::optional<std::size_t> best_match(Side aggressor_side, bool is_market, Price limit) const;
     // Matches an incoming order; `slice` is the incoming order's own iceberg slice,
     // which its fills use up. Returns the quantity left.

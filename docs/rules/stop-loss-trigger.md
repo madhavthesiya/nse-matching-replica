@@ -62,8 +62,8 @@ fits F&O stamping follow-up records in the jiffy of the event that caused them
 Mode O on F&O ([results/fo-oracle-mode-o.txt](../../results/fo-oracle-mode-o.txt)): 191
 stop-loss orders parked, 53 triggered by their repeated entry, **0** traded with no trigger record
 first; S2 passes. Mode M ([results/fo-matching-mode-m.txt](../../results/fo-matching-mode-m.txt)):
-7 trades involve a stop-loss order, and all 7 match with re-sync, 2 of them before their
-contract's first difference. The other 5 come after a multi-leg difference in their contract,
-the only difference class left. 0 events fall in the stop-loss class.
+7 trades involve a stop-loss order, and all 7 match before any difference: with the multi-leg
+rule ([multi-leg-orders.md](multi-leg-orders.md)) Mode M has no difference on F&O, so no book is
+re-synced. 0 events fall in the stop-loss class.
 
 **Decision:** the CM rule holds for F&O unchanged, in the same code.

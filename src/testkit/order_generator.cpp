@@ -236,6 +236,17 @@ Command OrderGenerator::next(std::size_t book_size) {
     return bad_command();
 }
 
+NewOrder OrderGenerator::leg(OrderId id, Qty qty) {
+    walk_mid();
+    NewOrder o;
+    o.id = id;
+    o.side = rng_.percent(50) ? Side::Buy : Side::Sell;
+    o.type = OrderType::Ioc;
+    o.price = limit_price(o.side);
+    o.qty = qty;
+    return o;
+}
+
 void OrderGenerator::prune(const std::function<bool(OrderId)>& is_live) {
     std::erase_if(live_, [&](const Tracked& t) { return !is_live(t.id); });
 }

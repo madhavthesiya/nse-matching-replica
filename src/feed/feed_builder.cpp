@@ -176,6 +176,9 @@ private:
         case Op::Cancel:
             book.cancel(c.id); // on_cancelled sends the X
             break;
+        case Op::AddLeg:
+            // Multi-leg orders are F&O's, and the feed is CM-only (Stage-5 plan, section 3).
+            throw std::invalid_argument("feed: the engine log has a multi-leg order (F&O)");
         case Op::RemoveResting:
             touched_.push_back(c.id);
             if (const auto o = shadow_.find(c.id)) {
