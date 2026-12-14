@@ -7,13 +7,14 @@ At the end of pre-open, NSE matches every instrument's collected orders at one p
 1. Does NSE's documented price rule (max volume, then min unmatched quantity, then nearest the
    previous close) reproduce its auction prices?
 2. When there are more shares on one side than the other at that price, **which orders get
-   filled**, and in what order? The documents describe the price, not the allocation.
+   filled**, and in what order? The documents we had described the price, not the allocation
+   (see the update at the end: SEBI's circular does give the order).
 
 ## What the documents say
-NSE's pre-open FAQ gives the price rule and its two tie-breaks. Nothing we found says where
-market orders stand in the allocation queue. A natural guess, and the plan's first hypothesis,
-was "market orders first" (as in continuous matching, where a market order is the most
-aggressive).
+NSE's pre-open FAQ gives the price rule and its two tie-breaks. Nothing we found at the time
+said where market orders stand in the allocation queue. A natural guess, and the plan's first
+hypothesis, was "market orders first" (as in continuous matching, where a market order is the
+most aggressive).
 
 ## Method
 Mode A ([results/auction-mode-a.txt](../../results/auction-mode-a.txt)):
@@ -63,3 +64,23 @@ and the rest of the replay passes S2 with 0 failures.
 **Confidence:** high. 344 of 344 fill lists match exactly, fill by fill, and both alternatives
 fail on hundreds of orders. The pre-open priority model (a new time on a price change or a
 quantity increase) is confirmed along with it: a wrong model would reorder some queue.
+
+## Update (2026-12-14): the allocation order is documented
+
+The order was published after all. SEBI's master circular for stock exchanges (July 2021,
+chapter 1 "Trading", section 18.1.11) says that once the price is discovered, "limit orders
+shall be given priority over market orders", in this sequence:
+1. eligible limit orders matched with eligible limit orders;
+2. residual eligible limit orders matched with market orders;
+3. market orders matched with market orders.
+
+On each side that puts every limit order that accepts the price ahead of every market order,
+which is the rule the data picked. So this note confirms a documented rule, fill by fill; it
+did not find an undocumented one. The data adds details the circular does not spell out: the
+pre-open priority model above (a new time on a price change or a quantity increase), market
+orders queued by time, and NSE's fills written in allocation order.
+
+NSE reversed the order from 7 September 2026: market orders first, then residual market orders
+against limit orders, then limit against limit (NSE, "FAQs on Pre-open Session in Equity (CM)
+Segment", July 2026). The sample (10 April 2024) predates the change, so the rule here is the
+old one. On data from 7 September 2026 on, "market orders first" is the rule to test.

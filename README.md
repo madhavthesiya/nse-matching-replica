@@ -28,7 +28,7 @@ sample), does an engine written from scratch make the same trades NSE made?
 
 | | Result | Source |
 | --- | --- | --- |
-| Opening auction, cash market | **344 of 344** opening prices equal NSE's official open; **15,600 of 15,600** auction fills identical | [replication](results/replication-2026-12-14-36a0f7653c6e.json), [Mode A](results/auction-mode-a.txt) |
+| Opening auction, cash market | **344 of 344** opening prices equal NSE's official open; **15,600 of 15,600** orders filled exactly as NSE did | [replication](results/replication-2026-12-14-36a0f7653c6e.json), [Mode A](results/auction-mode-a.txt) |
 | Continuous trading, cash market | **15,091 of 15,313** trades (98.55%) identical before each stock's first difference; **1** differing order event of 139,797, classified | [Mode M](results/matching-mode-m.txt) |
 | Futures and options | **1,384 of 1,384** trades identical, 2- and 3-leg orders included; 299,767 of 299,767 order events give NSE's fills and book | [F&O Mode M](results/fo-matching-mode-m.txt) |
 | Speed, engine only | **232.9 → 105.7 ns** per order event (2.2×); p99.9 5,213 → 807 ns (6.4×) | [same-session comparison](results/bench-compare-2026-12-12-1d57427632d9..22afbf52ac1c.txt) |
@@ -80,7 +80,7 @@ with a switch to turn it off. Three replay modes check it against NSE:
   <tr>
     <td width="50%" valign="top">
       <b>Rules NSE doesn't publish, inferred from the data</b><br>
-      Market orders fill last in the auction; icebergs re-queue a full slice at the back; market orders get a ±3% band with a 35–185 paise floor. Each rule is written up with its evidence and can be switched off. <a href="#nse-rules-found-from-the-data">The rules</a>
+      Icebergs re-queue a full slice at the back; market orders get a ±3% band with a 35–185 paise floor; a stop-loss trigger is logged as a repeated entry record. Each rule is written up with the evidence and counts behind it. <a href="#nse-rules-found-from-the-data">The rules</a>
     </td>
     <td width="50%" valign="top">
       <b>Multi-leg orders: not all-or-none</b><br>
@@ -179,10 +179,11 @@ Presets, sanitizers and the benchmark scripts: [docs/building.md](docs/building.
 
 ## NSE rules found from the data
 
-NSE publishes the matching principles, not these details. Each rule has a note in
-[docs/rules/](docs/rules) with its evidence, and a switch to turn it off
-(`replicate --mode M --without RULE`):
-- [auction allocation](docs/rules/auction-allocation.md): market orders are filled **last**. The other two candidates get hundreds of orders wrong.
+NSE and SEBI publish the matching principles; most of these details are not in them. Each rule
+has a note in [docs/rules/](docs/rules) with its evidence. The rules Mode M applies can be
+turned off one at a time (`replicate --mode M --without RULE`, for `self-trade`,
+`market-protection`, `market-protection-min` and `multi-leg`):
+- [auction allocation](docs/rules/auction-allocation.md): market orders are filled **last**. This one is documented (SEBI's master circular gives limit orders priority; NSE reversed it on 7 September 2026); NSE's fills confirm it for all 344 stocks, and the two alternatives get hundreds of orders wrong.
 - [disclosed quantity (icebergs)](docs/rules/disclosed-quantity.md): how slices are used up and re-queued. 0 of 2,270 NSE fills break it.
 - [market price protection](docs/rules/market-price-protection.md): ±3% of the last price; the minimum band is bounded to 35–185 paise.
 - [self-trade prevention](docs/rules/self-trade-prevention.md): NSE cancels the resting order (and, once, the incoming one).
