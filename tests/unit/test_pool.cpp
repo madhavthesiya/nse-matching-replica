@@ -112,3 +112,15 @@ TEST_CASE("pool: after reset, reaching the old size allocates nothing", "[pool]"
     CHECK(pool.capacity() == capacity);
     CHECK(pool.in_use() == 5'000);
 }
+
+#ifdef NSE_INVARIANTS
+TEST_CASE("pool: a released slot is wiped, so a stale read shows", "[pool]") {
+    // Only in builds with NSE_INVARIANTS. The read after release() is the point of the
+    // test: the pool still owns the memory, so it is valid, and must not find the 42.
+    Pool pool;
+    Node* node = pool.allocate();
+    node->value = 42;
+    pool.release(node);
+    CHECK(node->value == 0);
+}
+#endif

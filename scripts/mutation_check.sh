@@ -9,6 +9,9 @@
 # script exit 1: a stale pattern must fail loudly, not shrink the check silently.
 # ONLY=pattern runs just the mutants whose name contains it. LIMIT=seconds sets
 # the test timeout (default 60).
+#
+# Mutants run against the release preset. One needs the debug preset (run_mutant_debug,
+# configured here if it is selected): only NSE_INVARIANTS builds wipe a released slot.
 set -u
 cd "$(dirname "$0")/.."   # repo root
 IMPL=src/matching/order_book_impl.hpp
@@ -39,11 +42,31 @@ for f in $FILES; do mkdir -p "$B/$(dirname "$f")"; cp "$f" "$B/$f"; done
 # every mutant would then rebuild the code of every file.
 restore() { for f in $FILES; do cmp -s "$B/$f" "$f" || cp "$B/$f" "$f"; done; }
 # Restore, then rebuild so the build tree matches the real sources again.
-trap 'restore; cmake --build --preset release --target unit_tests >/dev/null 2>&1; rm -rf "$B"' EXIT
+debug_used=0
+finish() {
+  restore
+  cmake --build --preset release --target unit_tests >/dev/null 2>&1
+  [ $debug_used = 0 ] || cmake --build --preset debug --target unit_tests >/dev/null 2>&1
+  rm -rf "$B"
+}
+trap finish EXIT
 
 caught=0; total=0
-run_mutant() {
-  local name="$1" file="$2" from="$3" to="$4"
+run_mutant() { run_in release "" "$@"; }
+# Runs only the given tests, to keep the debug build's share of the run short.
+run_mutant_debug() {
+  local tests="$1"; shift
+  case "$1" in *"${ONLY:-}"*) ;; *) return ;; esac
+  restore; debug_used=1
+  if ! cmake --preset debug >/dev/null 2>&1 ||
+     ! cmake --build --preset debug --target unit_tests >/dev/null 2>&1 ||
+     ! timeout "$LIMIT" ./build/debug/tests/unit_tests "$tests" >/dev/null 2>&1; then
+    echo "the unmodified code must pass $tests in the debug preset first"; exit 1
+  fi
+  run_in debug "$tests" "$@"
+}
+run_in() {
+  local preset="$1" tests="$2" name="$3" file="$4" from="$5" to="$6"
   case "$name" in *"${ONLY:-}"*) ;; *) return ;; esac
   restore; total=$((total+1))
   python3 - "$file" "$from" "$to" <<'PY'
@@ -55,13 +78,13 @@ if old not in text:
 open(path, "w").write(text.replace(old, new, 1))
 PY
   if [ $? -ne 0 ]; then echo "SKIP   $name (pattern not found: update the mutant)"; return; fi
-  if ! cmake --build --preset release --target unit_tests >"$B"/build.log 2>&1; then
+  if ! cmake --build --preset "$preset" --target unit_tests >"$B"/build.log 2>&1; then
     echo "BUILD  $name (the mutant does not compile: fix the mutant)"; return
   fi
   # A mutant can make the tests loop forever ("duplicate IDs accepted" ran for
   # 43 minutes without ending): a timeout counts as caught. The unmodified tests
   # take about 10 s, so 60 s leaves room on a busy machine.
-  timeout "$LIMIT" ./build/release/tests/unit_tests >"$B"/test.log 2>&1
+  timeout "$LIMIT" "./build/$preset/tests/unit_tests" ${tests:+"$tests"} >"$B"/test.log 2>&1
   local rc=$?
   if [ $rc -eq 0 ]; then
     echo "MISSED $name"
@@ -140,6 +163,35 @@ run_mutant "F&O M: multi-leg units in shares"    "$MODE_M" "const Qty units = lo
 run_mutant "F&O M: legs sent as lone IOCs"       "$MODE_M" "} else if (current_leg_ && rules_.multi_leg) {" "} else if (false) {"
 # F&O report (Stage 5.5): the end-of-window books behind tests/golden/fo-book-end.csv
 run_mutant "F&O: end books never hashed"         "$ORACLE" "hash_each_book(r_.book_hash_at_end_by_instrument, r_.resting_at_end_by_instrument);" "/* end books not hashed */"
+
+# Use after release: the slot keeps its old contents, so only builds that wipe it can tell.
+run_mutant_debug "[book]" "trade reported after its order is released" "$IMPL" \
+"            // Report the trade before anything can free the resting order.
+            listener_.on_trade(Trade{in.id, resting->id, in.side, level_price, fill});
+            in.qty -= fill;
+            if (in.disclosed > 0) {
+                in.slice = iceberg::slice_after_fill(in.disclosed, in.slice, fill);
+            }
+            resting->qty -= fill;
+            level.total_qty -= fill;
+            if (resting->qty == 0) {
+                unlink(*resting);
+                index_.erase(resting->id);
+                pool_.release(resting);" \
+"            in.qty -= fill;
+            if (in.disclosed > 0) {
+                in.slice = iceberg::slice_after_fill(in.disclosed, in.slice, fill);
+            }
+            resting->qty -= fill;
+            level.total_qty -= fill;
+            if (resting->qty != 0) {
+                listener_.on_trade(Trade{in.id, resting->id, in.side, level_price, fill});
+            }
+            if (resting->qty == 0) {
+                unlink(*resting);
+                index_.erase(resting->id);
+                pool_.release(resting);
+                listener_.on_trade(Trade{in.id, resting->id, in.side, level_price, fill});"
 
 restore
 ok=1

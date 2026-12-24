@@ -14,6 +14,10 @@
 // T must be default constructible, trivially destructible (a released slot is never
 // destroyed) and have a member `T* next`, which the pool overwrites while the slot is
 // free. allocate() returns a slot whose contents are unspecified: assign all of it.
+//
+// The pool keeps its memory, so AddressSanitizer cannot see a read of a released slot,
+// and the old contents would still look right. Builds with NSE_INVARIANTS (debug and
+// asan-ubsan) therefore wipe a slot on release, so that such a read gives a wrong answer.
 
 #include <algorithm>
 #include <cstddef>
@@ -29,7 +33,7 @@ class FreeListPool {
 
 public:
     static constexpr std::size_t kFirstChunk = 16;  // most books hold few orders
-    static constexpr std::size_t kMaxChunk = 4096;  // ~300 KB of orders per chunk at most
+    static constexpr std::size_t kMaxChunk = 4096;  // 256 KiB of 64-byte orders per chunk at most
 
     FreeListPool() = default;
     FreeListPool(const FreeListPool&) = delete;
@@ -50,6 +54,9 @@ public:
     }
 
     void release(T* slot) noexcept {
+#ifdef NSE_INVARIANTS
+        *slot = T{}; // a stale read must show (see the top of this file)
+#endif
         slot->next = free_;
         free_ = slot;
         --in_use_;
