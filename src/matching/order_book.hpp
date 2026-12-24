@@ -3,7 +3,7 @@
 // The matching engine for one stock: price-time priority, limit / market / IOC
 // orders, O(1) cancel, modify with NSE's priority rule. Rules: docs/matching-rules.md.
 //
-// Layout (Stage 1; Stage 3 replaces the containers and measures the gain):
+// Layout (since Stage 3; why each container was chosen: docs/stages/stage-3-speed.md):
 //
 //   bids_ / asks_   PriceLevels (price_levels.hpp): a sorted array per side, best
 //                   price at the back, levels kept in a pool so they never move

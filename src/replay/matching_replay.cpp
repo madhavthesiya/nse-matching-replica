@@ -263,8 +263,8 @@ private:
             } else {
                 // The whole order, even for an iceberg that would give only a slice and
                 // let the walk reach further: counting slices found ~36 more "self-trades"
-                // whose cancels came 4-20 jiffies later (coincidence, not NSE's 1-3), and
-                // matched no more trades.
+                // whose cancels came 6-20 jiffies later (with whole orders, 37 of 41 come
+                // within 3), and matched no more trades: coincidences.
                 qty -= o.qty;
             }
         }

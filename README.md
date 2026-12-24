@@ -186,7 +186,7 @@ turned off one at a time (`replicate --mode M --without RULE`, for `self-trade`,
 - [auction allocation](docs/rules/auction-allocation.md): market orders are filled **last**. This one is documented (SEBI's master circular gives limit orders priority; NSE reversed it on 7 September 2026); NSE's fills confirm it for all 344 stocks, and the two alternatives get hundreds of orders wrong.
 - [disclosed quantity (icebergs)](docs/rules/disclosed-quantity.md): how slices are used up and re-queued. 0 of 2,270 NSE fills break it.
 - [market price protection](docs/rules/market-price-protection.md): ±3% of the last price; the minimum band is bounded to 35–185 paise.
-- [self-trade prevention](docs/rules/self-trade-prevention.md): NSE cancels the resting order (and, once, the incoming one).
+- [self-trade prevention](docs/rules/self-trade-prevention.md): NSE cancels the resting order (and, once, the incoming one). The files have no client IDs, so the replay spots these from NSE's own later cancel records and that arrival's trades (see [Honest scope](#honest-scope)).
 - [multi-leg orders](docs/rules/multi-leg-orders.md) (F&O): every leg trades the same number of units, the most every leg's book can fill; the rest is cancelled.
 - [stop-loss triggers](docs/rules/stop-loss-trigger.md), [modify quantity](docs/rules/modify-quantity.md), [tick sizes](docs/rules/tick-size.md), [trade timestamps](docs/rules/trade-timestamps.md).
 
@@ -195,7 +195,7 @@ turned off one at a time (`replicate --mode M --without RULE`, for `self-trade`,
 | Check | Result |
 | --- | --- |
 | Reference model + differential fuzz | A deliberately naive flat-vector book gets the same random commands; every event, the best prices and the full book are compared. 10,000,000 commands over 20 seeds, 3.70 million trades: **zero differences** ([file](results/stage1-correctness.txt)); multi-leg orders over 4 books: zero differences ([file](results/stage5-multileg-fuzz.txt)) |
-| Invariant checks | After every command in debug builds: FIFO order, level totals, links, index, never crossed |
+| Invariant checks | After every command in debug builds: FIFO order, level totals, links, index, never crossed. These builds also wipe a freed pool slot, so a read of a released order gives a wrong answer |
 | Golden results | Every derived result is hashed in [tests/golden/](tests/golden); `golden_check.sh` replays and compares, and gated every speed change |
 | Mutation checks | Bugs planted one at a time; every one must make a test fail. 42 in the engine and NSE rules, 107 in the feed and network code (5 of them threading bugs, run under ThreadSanitizer): **149 of 149 caught** at `v1.1` ([file](results/mutation-2026-12-14-d74e857306e3.txt)) |
 | Sanitizers and CI | ASan + UBSan on the whole suite, ThreadSanitizer on the threaded feed code; GCC and Clang builds, warnings as errors. Real NSE data never enters CI: it runs hand-built days and a synthetic F&O sample |
@@ -221,6 +221,11 @@ event against v1.0's 109.3 in one session ([file](results/bench-compare-2026-12-
 - NSE rules that are not fully documented (for example stop-loss triggering and disclosed
   quantity) are inferred from the data. Each inference is written up in `docs/rules/` with its
   evidence, and its results are reported separately.
+- The self-trade rule looks ahead in NSE's files; it is not a prediction. NSE's sample has no
+  client IDs, so Mode M removes a resting order when NSE cancels it within 20 jiffies (0.3 ms) of
+  the arrival and did not fill it in that arrival. It removes 41 orders. With the rule off, trades
+  matched before each stock's first difference fall from 98.55% to 78.24%
+  ([what each input is worth](docs/rules/self-trade-prevention.md)).
 - F&O covers one of NSE's split F&O files only: 28 stock underlyings, no index futures or
   options, no pre-open, and the first 12.5 seconds after 09:15. Spread orders are kept out of
   the books, and none trade in the sample, so NSE's spread book is not replicated. The
