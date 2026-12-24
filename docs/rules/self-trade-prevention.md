@@ -51,15 +51,16 @@ cancels may depend on a per-member setting: see the last section.
 
 **1. Skip and continue.** Mode O only sees a self-trade when something is left over that crosses
 the book. Mode M sees more: an incoming order that **skips** one resting order, trades with the
-orders *behind* it, and NSE cancels the skipped order 1–3 jiffies later. Mode M models this as:
+orders *behind* it, and NSE cancels the skipped order moments later. Mode M models this as:
 
 > Walking the orders an incoming order would reach, in priority order: one that NSE cancels
 > within 20 jiffies of the arrival, and that NSE did not trade in this event, is removed, and the
 > incoming order carries on past it.
 
-That covers 30 events (41 resting orders) in Mode M. The walk uses each resting order's
-**full** quantity, not an iceberg's shown slice. Using the slice let the walk reach further and
-found 36 more "self-trades". Their cancels came 4–20 jiffies later, not NSE's 1–3, and they
+That covers 30 events (41 resting orders) in Mode M. NSE's cancel came 1–3 jiffies after the
+arrival for 37 of the 41, and after 4, 4, 5 and 10 jiffies for the other four. The walk uses each
+resting order's **full** quantity, not an iceberg's shown slice. Using the slice let the walk
+reach further and found 36 more "self-trades". Their cancels came 6–20 jiffies later, and they
 matched no extra trades, so they were coincidences.
 
 Without this rule (`replicate --mode M --without self-trade`), trades matched before each
@@ -102,6 +103,41 @@ which fits the other 18 cases (7 + 11).
 **Confidence:** cancel passive: high (18 of 18 fit the strict check). Cancel active: medium. It
 is the only explanation in the documents that fits, but it rests on a single case, and client
 IDs would be needed to prove it.
+
+## What this rule reads from NSE's files (2026-12-24)
+
+This rule is not a prediction. Without client IDs the engine cannot know that two orders are the
+same client's, so for each arriving order the replay looks ahead in NSE's own files at two things:
+
+1. NSE's **later cancel records**: was this resting order cancelled within 20 jiffies?
+2. NSE's **trades for this same arrival**: did NSE fill this resting order in it?
+
+The second is the more serious one, because it is part of the answer Mode M is scored on. It can only
+stop the rule from removing an order; it never adds a trade or sets a quantity. What each input is
+worth, in trades matched before each instrument's first difference:
+
+| Version of the rule | Trades matched | Events that differ | Orders removed |
+| --- | --- | --- | --- |
+| off (`--without self-trade`) | 78.24% | 31 | 0 |
+| cancel records only, 20 jiffies | 69.44% | 67 | 111 |
+| cancel records only, 6 jiffies | 98.37% | 2 | 40 |
+| cancel records only, 3 jiffies | 96.13% | 4 | 37 |
+| **both, 20 jiffies (what Mode M uses)** | **98.55%** | **1** | **41** |
+| both, 6 jiffies | 98.37% | 2 | 40 |
+| both, 3 jiffies | 96.13% | 4 | 37 |
+
+Without the trades, a 20-jiffy window is too wide: it also removes orders that NSE filled in that
+arrival and whose cancel came soon after. At 6 or 3 jiffies the trades make no difference. A
+6-jiffy window gets close to the full result, but 6 was picked by looking at this same sample, so
+it is not evidence that 6 is right on another day.
+
+The rows other than the first and the bold one were measured on 24 December 2026 by editing the
+condition in a copy of commit `a9ac117`; the repository has no switch for them.
+
+So the 98.55% means: given which resting orders NSE's self-trade check removed, the engine
+matches 98.55% of trades. An exchange that sees client IDs would not need the look-ahead.
+No other rule in Mode M reads NSE's later cancels or the trades it is scored on: price protection
+uses only NSE's trades from before the order.
 
 ## F&O (2026-12-14): no case in the sample
 

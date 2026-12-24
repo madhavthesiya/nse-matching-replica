@@ -57,8 +57,11 @@ level, and in queue order within a level) while it has quantity left and still c
 - If the price level is now empty, it is removed too.
 - An **unknown** ID, or an order that is already fully filled or cancelled, is **rejected** with reason `UnknownId`. It never crashes and is never silently ignored.
 
-Cancel costs O(1): a hash lookup finds the order, the order is unlinked from its level's
-doubly linked list, and an empty level is erased through an iterator the order stores.
+Finding and unlinking the order costs O(1): a hash lookup finds it, and it holds a pointer to
+its level and its own links in that level's doubly linked list. Removing a level that becomes
+empty is O(1) at the best price. Elsewhere the level is searched for in the side's sorted array
+(the 32 levels nearest the best price first, then a binary search), and the entries on the
+best-price side of it move down by one.
 
 ## 5. Modify
 
