@@ -21,6 +21,12 @@
   <a href="#documentation">Documentation</a>
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/m0761fsswmA"><img src="docs/demo/preview.gif" width="800" alt="One real three-leg Kotak Bank order. Filled leg by leg, the engine trades 800, 4,000 and 400 shares, but NSE traded 400 on every leg. With the multi-leg rule on, the engine gives the same fills as NSE."></a><br>
+  <a href="https://youtu.be/m0761fsswmA"><b>Watch the 72-second demo</b></a> &nbsp;·&nbsp;
+  <a href="https://youtu.be/b3GwXCNIMNA">Full version, 2 min 12 s</a>
+</p>
+
 ## Results
 
 Given NSE's raw log of every order event at the market open on 10 April 2024 (its free public
